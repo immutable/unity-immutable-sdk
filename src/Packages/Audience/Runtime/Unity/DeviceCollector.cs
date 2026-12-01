@@ -66,7 +66,7 @@ namespace Immutable.Audience.Unity
             {
                 ["platform"] = PlatformName(platform),
                 ["is_editor"] = isEditor,
-                ["version"] = Truncate(Application.version, 256),
+                [Constants.LaunchVersionKey] = Truncate(Application.version, 256),
                 ["build_guid"] = Truncate(Application.buildGUID, 256),
                 ["unity_version"] = Truncate(Application.unityVersion, 256),
                 ["os_family"] = SystemInfo.operatingSystemFamily.ToString(),

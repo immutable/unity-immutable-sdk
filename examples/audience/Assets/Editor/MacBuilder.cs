@@ -23,7 +23,7 @@ namespace Immutable.Audience.Samples.SampleApp.Editor
 
             var options = new BuildPlayerOptions
             {
-                scenes = new[] { "Assets/SampleApp/Scenes/SampleApp.unity" },
+                scenes = new[] { "Assets/SampleApp/Scenes/SampleApp.unity", "Assets/SampleApp/Scenes/SampleAppExtraScene.unity" },
                 locationPathName = buildPath,
                 target = BuildTarget.StandaloneOSX,
                 targetGroup = BuildTargetGroup.Standalone,

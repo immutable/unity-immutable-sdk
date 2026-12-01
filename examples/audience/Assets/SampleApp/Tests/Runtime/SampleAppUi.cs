@@ -56,6 +56,7 @@ namespace Immutable.Audience.Samples.SampleApp.Tests
             internal const string ConsentAnon = "btn-consent-anon";
             internal const string ConsentFull = "btn-consent-full";
             internal const string CustomEvent = "btn-custom-event";
+            internal const string LoadScene = "btn-load-scene";
             internal const string Identify = "btn-identify";
             internal const string IdentifyTraits = "btn-identify-traits";
             internal const string Alias = "btn-alias";

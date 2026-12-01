@@ -12,6 +12,7 @@ namespace Immutable.Audience
         private const string InstallReferrerSentFileName = "install_referrer_sent";
         private const string GAIDFileName = "gaid";
         private const string AttStatusFileName = "att_status";
+        private const string AppVersionFileName = "app_version";
 
         internal static string AudienceDir(string persistentDataPath) =>
             Path.Combine(persistentDataPath, RootDirName);
@@ -36,5 +37,8 @@ namespace Immutable.Audience
 
         internal static string AttStatusFile(string persistentDataPath) =>
             Path.Combine(AudienceDir(persistentDataPath), AttStatusFileName);
+
+        internal static string AppVersionFile(string persistentDataPath) =>
+            Path.Combine(AudienceDir(persistentDataPath), AppVersionFileName);
     }
 }

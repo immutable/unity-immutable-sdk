@@ -118,6 +118,34 @@
                             </ui:VisualElement>
                         </ui:VisualElement>
 
+                        <!-- Events the SDK sends on its own. The header summary names the groups that are on. -->
+                        <ui:VisualElement name="autocapture-accordion" class="accordion-item">
+                            <ui:VisualElement name="autocapture-header" class="accordion-header" focusable="true" tabindex="0">
+                                <ui:Label class="accordion-title" text="AUTOCAPTURE" />
+                                <ui:Label name="autocapture-summary" class="accordion-summary" text="all on" />
+                                <ui:Label class="accordion-arrow" text="▸" />
+                            </ui:VisualElement>
+                            <ui:VisualElement name="autocapture-content" class="accordion-content">
+                                <ui:VisualElement class="field">
+                                    <ui:Toggle name="autocapture-scenes" label="SCENES" value="true" />
+                                    <ui:Label class="helper-text below-field"
+                                             text="Sends scene_loaded, and scene_unloaded for additive scenes, up to 50 events per session." />
+                                </ui:VisualElement>
+
+                                <ui:VisualElement class="field">
+                                    <ui:Toggle name="autocapture-first-launch" label="FIRST LAUNCH" value="true" />
+                                    <ui:Label class="helper-text below-field"
+                                             text="Sends first_launch once per install. Needs consent already granted at Init." />
+                                </ui:VisualElement>
+
+                                <ui:VisualElement class="field">
+                                    <ui:Toggle name="autocapture-app-updated" label="APP UPDATED" value="true" />
+                                    <ui:Label class="helper-text below-field"
+                                             text="Sends app_updated on the first launch after the game version changes." />
+                                </ui:VisualElement>
+                            </ui:VisualElement>
+                        </ui:VisualElement>
+
                         <ui:VisualElement class="field placeholder-host">
                             <ui:Label class="field-label" text="BASE URL OVERRIDE" />
                             <ui:TextField name="base-url" />
@@ -234,6 +262,16 @@
                                 </ui:VisualElement>
                             </ui:VisualElement>
                         </ui:VisualElement>
+
+                        <ui:Label class="section-label" text="AUTOCAPTURE" />
+                        <ui:VisualElement class="actions last">
+                            <ui:Button name="btn-load-scene" class="with-sig">
+                                <ui:Label class="btn-label" text="Load Scene" />
+                                <ui:Label class="btn-sig" text="SceneManager.LoadScene(additive)" />
+                            </ui:Button>
+                        </ui:VisualElement>
+                        <ui:Label class="helper-text below-field"
+                                 text="Loads or unloads an empty extra scene. With scene loads on, each load sends scene_loaded." />
 
                     </ui:VisualElement>
 

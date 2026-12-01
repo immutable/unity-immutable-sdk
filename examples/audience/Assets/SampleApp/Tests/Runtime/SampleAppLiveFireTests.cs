@@ -667,6 +667,86 @@ namespace Immutable.Audience.Samples.SampleApp.Tests
             Assert.IsNotEmpty(anon);
         }
 
+        // Debug is on by default in the sample, so the SDK mirrors a line for
+        // each autocaptured event. This drives the real sceneLoaded and
+        // sceneUnloaded callbacks. The sample scene loaded before Init, so it
+        // is the previous screen the extra scene opens on.
+        [UnityTest]
+        public IEnumerator LoadAndUnloadScene_SendSceneEventsAutocapture()
+        {
+            yield return LoadAndInit();
+
+            _root!.Q<Button>(SampleAppUi.Buttons.LoadScene).Click();
+            yield return SampleAppTestHelpers.WaitForCondition(
+                () => SampleAppTestHelpers.DescribeLogEntries(_root).Contains("Autocaptured scene_loaded"),
+                5f, "an SDK debug row for the autocaptured scene_loaded event");
+            StringAssert.Contains("previous_scene_name=" + SampleAppUi.SceneName, SampleAppTestHelpers.DescribeLogEntries(_root));
+
+            _root.Q<Button>(SampleAppUi.Buttons.LoadScene).Click();
+            yield return SampleAppTestHelpers.WaitForCondition(
+                () => SampleAppTestHelpers.DescribeLogEntries(_root).Contains("Autocaptured scene_unloaded"),
+                5f, "an SDK debug row for the autocaptured scene_unloaded event");
+        }
+
+        // Needs a real key: ingest must accept the new events, or a studio would
+        // see a validation error on every batch.
+        [UnityTest]
+        public IEnumerator SceneEvents_AreAcceptedByIngest()
+        {
+            yield return LoadAndInit();
+
+            _root!.Q<Button>(SampleAppUi.Buttons.LoadScene).Click();
+            yield return SampleAppTestHelpers.WaitForCondition(
+                () => SampleAppTestHelpers.DescribeLogEntries(_root).Contains("Autocaptured scene_loaded"),
+                5f, "an SDK debug row for the autocaptured scene_loaded event");
+            _root.Q<Button>(SampleAppUi.Buttons.LoadScene).Click();
+            yield return SampleAppTestHelpers.WaitForCondition(
+                () => SampleAppTestHelpers.DescribeLogEntries(_root).Contains("Autocaptured scene_unloaded"),
+                5f, "an SDK debug row for the autocaptured scene_unloaded event");
+
+            yield return FlushAndAssertNoErrors("scene events");
+        }
+
+        // The cap is per session and shared by scene_loaded and scene_unloaded.
+        // Each click sends one event, so 120 clicks must queue exactly 50 and
+        // log the cap once. The pane keeps 200 rows, so it is cleared before the
+        // cap is hit to keep that row from being pushed out.
+        [UnityTest]
+        public IEnumerator SceneEvents_StopAtTheSessionCap()
+        {
+            const string extraScene = "SampleAppExtraScene";
+            const int cap = 50;
+            const int clicks = 120;
+
+            yield return LoadAndInit(configure: root =>
+            {
+                root.Q<TextField>(SampleAppUi.Setup.FlushInterval).value = "60000";
+                root.Q<TextField>(SampleAppUi.Setup.FlushSize).value = "10000";
+            });
+            yield return null;
+
+            var baseline = ImmutableAudience.QueueSize;
+            var button = _root!.Q<Button>(SampleAppUi.Buttons.LoadScene);
+            for (var i = 0; i < clicks; i++)
+            {
+                var loading = i % 2 == 0;
+                button.Click();
+                yield return SampleAppTestHelpers.WaitForCondition(
+                    () => SceneManager.GetSceneByName(extraScene).isLoaded == loading,
+                    5f, $"{extraScene} to {(loading ? "load" : "unload")} on click {i + 1}");
+                yield return null;
+                if (i == cap - 1)
+                    _root.Q<Button>(SampleAppUi.Buttons.ClearLog).Click();
+            }
+
+            Assert.AreEqual(cap, ImmutableAudience.QueueSize - baseline,
+                "queued events after 120 scene loads and unloads");
+            var log = SampleAppTestHelpers.DescribeLogEntries(_root);
+            var capRows = log.Split(new[] { "Autocapture cap reached" }, StringSplitOptions.None).Length - 1;
+            Assert.AreEqual(1, capRows, $"cap reached rows. Entries: {log}");
+            AssertNoErrors("scene cap");
+        }
+
         [UnityTest]
         public IEnumerator StatusBar_QueueSizeIncrementsAfterTrack()
         {

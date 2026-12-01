@@ -91,6 +91,16 @@ namespace Immutable.Audience
         public string[]? SKAdNetworkIds { get; set; }
 
         /// <summary>
+        /// Switches and limits for events the SDK sends on its own. Change the
+        /// groups in place, for example
+        /// <c>config.Autocapture.Scenes.Enabled = false</c>.
+        /// </summary>
+        /// <remarks>
+        /// Read once at <see cref="ImmutableAudience.Init"/>. Later edits are ignored.
+        /// </remarks>
+        public AutocaptureConfig Autocapture { get; } = new AutocaptureConfig();
+
+        /// <summary>
         /// Interval between automatic flushes to the backend, in seconds.
         /// </summary>
         public int FlushIntervalSeconds { get; set; } = Constants.DefaultFlushIntervalSeconds;

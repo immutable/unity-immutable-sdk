@@ -1239,6 +1239,17 @@ Button.secondary .btn-sig {
     color: var(--text);
 }
 
+.accordion-summary {
+    flex-grow: 1;
+    flex-shrink: 1;
+    margin-left: 12px;
+    margin-right: 12px;
+    -unity-text-align: middle-right;
+    -unity-font: resource("Roboto-Regular");
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
 .accordion-content {
     padding-top: 4px;
     padding-bottom: 16px;

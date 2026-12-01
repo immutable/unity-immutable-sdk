@@ -8,4 +8,7 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/SampleApp/Scenes/SampleApp.unity
     guid: 18f8b278fa77e4d55824a1dfd5afda81
+  - enabled: 1
+    path: Assets/SampleApp/Scenes/SampleAppExtraScene.unity
+    guid: a7155f9b183844549431cb4f6835cc72
   m_configObjects: {}
