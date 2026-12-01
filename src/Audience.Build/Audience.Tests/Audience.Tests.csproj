@@ -27,4 +27,14 @@
              Exclude="$(PackageRoot)/Tests/Editor/**/*.cs;$(PackageRoot)/Tests/Runtime/Unity/**/*.cs"
              LinkBase="Tests" />
   </ItemGroup>
+  <!--
+    The install wizard's logic and its tests use no Unity types, so they also
+    run headless here. The window itself stays Unity-only.
+  -->
+  <ItemGroup>
+    <Compile Include="$(PackageRoot)/Editor/InstallWizard/InstallWizardLogic.cs;$(PackageRoot)/Editor/InstallWizard/ProjectScanner.cs"
+             LinkBase="EditorInstallWizard" />
+    <Compile Include="$(PackageRoot)/Tests/Editor/InstallWizard/**/*.cs"
+             LinkBase="Tests/EditorInstallWizard" />
+  </ItemGroup>
 </Project>

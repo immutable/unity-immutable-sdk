@@ -42,6 +42,10 @@ public static class Analytics
 
 Press Play; `ImmutableAudience.Initialized` returns `true` and `AnonymousId` becomes a non-null GUID. The SDK warns to the Unity Console with prefix `[ImmutableAudience]` only on errors.
 
+## Install wizard
+
+The wizard opens by itself the first time a project loads the package without an `ImmutableAudience.Init` call in its scripts, once per user. To open it any time, use **Tools > Immutable > Audience > Install Wizard**. It checks your publishable key, sends one test message to the server, and gives you the `ImmutableAudience.Init` code for your consent level, either to copy or as a ready-made setup script. It also looks through your scripts and your own packages for an Init call and a leftover `TestMode`. It only reads your project. The one exception is **Create script for me**, which saves `Assets/AudienceSetup.cs` when you click it.
+
 ## Documentation
 
 - Integration guide and API reference: <https://docs.immutable.com/docs/products/audience/unity-sdk>
