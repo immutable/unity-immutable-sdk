@@ -95,6 +95,13 @@ namespace Immutable.Audience
         // assignments from SetConsent without taking _initLock.
         private static volatile Session? _session;
 
+        // Switches, consent minimums, caps and sampling for automatic events.
+        private static volatile AutocaptureLimiter? _autocapture;
+
+        // Current screen and open additive scenes. Fed before Init too, so
+        // previous scene names stay right.
+        private static volatile SceneTracker _scenes = new SceneTracker();
+
         /// <summary>
         /// True between <see cref="Init"/> and <see cref="Shutdown"/>.
         /// </summary>
@@ -229,6 +236,7 @@ namespace Immutable.Audience
 
             ConsentLevel consentAtInit;
             Session? sessionToStart;
+            bool hadPriorState;
             lock (_initLock)
             {
                 if (_initialized)
@@ -238,10 +246,14 @@ namespace Immutable.Audience
                 }
 
                 _config = config;
+                _autocapture = new AutocaptureLimiter(config.Autocapture);
+                // Before the DiskStore below creates the SDK folder.
+                hadPriorState = AppVersionTracker.HadPriorState(config.PersistentDataPath!);
                 Log.Enabled = config.Debug;
                 // Persisted consent overrides the config default (prior downgrade survives restart).
                 var initialLevel = ConsentStore.Load(config.PersistentDataPath) ?? config.Consent;
                 _state = new ConsentState(initialLevel, null, null);
+                if (initialLevel < AutocaptureGroups.MinimumConsent(AutocaptureGroup.Scenes)) _scenes.Reset();
 
                 _store = new DiskStore(config.PersistentDataPath);
                 _queue = new EventQueue(_store, config.FlushIntervalSeconds, config.FlushSize);
@@ -298,6 +310,7 @@ namespace Immutable.Audience
             }
 
             FireGameLaunch(config, consentAtInit, skanRegistered, attributionContext);
+            FireAppVersionEvents(config, hadPriorState);
             TryIdentifySteamUser();
             TryIdentifyEpicUser();
 
@@ -327,6 +340,62 @@ namespace Immutable.Audience
         {
             if (!_initialized) return;
             _session?.Resume();
+        }
+
+        // Scene hooks for the Unity layer. The handle tells apart two loaded
+        // scenes that share a name.
+        internal static void OnSceneLoaded(string? sceneName, bool additive, int handle = 0)
+        {
+            // Below the group's minimum consent a scene is not remembered, so it can never
+            // surface in a later event. Before Init consent is unknown: the scene is kept
+            // and Init forgets it if consent turns out to be too low.
+            if (_initialized && _state.Level < AutocaptureGroups.MinimumConsent(AutocaptureGroup.Scenes)) return;
+
+            var name = sceneName ?? string.Empty;
+            var previous = _scenes.RecordLoad(name, additive);
+
+            var properties = new Dictionary<string, object>
+            {
+                ["scene_name"] = name,
+                ["load_mode"] = additive ? "additive" : "single",
+            };
+            if (previous != null) properties["previous_scene_name"] = previous;
+
+            if (TrackAutocapture(AutocaptureGroup.Scenes, "scene_loaded", properties) && additive)
+                _scenes.TrackAdditive(handle, name);
+        }
+
+        // Only a scene whose additive load was reported gets an unload event.
+        internal static void OnSceneUnloaded(int handle = 0)
+        {
+            if (!_scenes.TryRecordUnload(handle, out var name)) return;
+
+            TrackAutocapture(AutocaptureGroup.Scenes, "scene_unloaded", new Dictionary<string, object>
+            {
+                ["scene_name"] = name,
+            });
+        }
+
+        // Applies the group's switch, consent minimum, sampling and cap, then
+        // takes the normal Track path. Returns true if the event was queued.
+        private static bool TrackAutocapture(AutocaptureGroup group, string eventName, Dictionary<string, object>? properties)
+        {
+            if (!_initialized) return false;
+
+            var state = _state;
+            var config = _config;
+            var limiter = _autocapture;
+            if (config == null || limiter == null) return false;
+
+            var sessionId = _session?.SessionId;
+            var (allowed, firstTimeLimited) = limiter.TryAdmit(group, state.Level, sessionId);
+            if (firstTimeLimited)
+                Log.Debug(AudienceLogs.AutocaptureCapReached(eventName));
+            if (!allowed) return false;
+
+            if (Log.Enabled) Log.Debug(AudienceLogs.AutocaptureSent(eventName, properties));
+            EnqueueTrackedEvent(eventName, properties, sessionId, state, config);
+            return true;
         }
 
         // -----------------------------------------------------------------
@@ -670,6 +739,7 @@ namespace Immutable.Audience
                     // revocation semantics.
                     oldSession = _session;
                     _session = null;
+                    _scenes.Reset();
                 }
                 else if (previous == ConsentLevel.None && _session == null)
                 {
@@ -944,6 +1014,8 @@ namespace Immutable.Audience
                 Identity.ClearCache();
 
                 _config = null;
+                _autocapture = null;
+                _scenes.ForgetAdditive();
                 _store = null;
                 _state = _state with { UserId = null, IdentityType = null };
             }
@@ -1006,6 +1078,7 @@ namespace Immutable.Audience
                 // Defensive: Shutdown nulls _session too, but a future refactor
                 // that bails before that null must not leak a stale Session.
                 _session = null;
+                _scenes = new SceneTracker();
                 Identity.ClearCache();
             }
         }
@@ -1431,6 +1504,40 @@ namespace Immutable.Audience
             }
 
             Track("game_launch", properties.Count > 0 ? properties : null);
+        }
+
+        // Marks the first launch of an install and the first launch on a new
+        // game version. The version is saved at every consent level and with
+        // the group switched off, so a later change never sends a stale event.
+        private static void FireAppVersionEvents(AudienceConfig config, bool hadPriorState)
+        {
+            var version = ReadLaunchVersion();
+            var (kind, previousVersion) = AppVersionTracker.Observe(config.PersistentDataPath!, version, hadPriorState);
+
+            if (kind == AppLaunchKind.FirstLaunch)
+                TrackAutocapture(AutocaptureGroup.FirstLaunch, "first_launch", null);
+            else if (kind == AppLaunchKind.Updated)
+                TrackAutocapture(AutocaptureGroup.AppUpdated, "app_updated", new Dictionary<string, object>
+                {
+                    ["previous_version"] = previousVersion!,
+                    ["current_version"] = version!,
+                });
+        }
+
+        private static string? ReadLaunchVersion()
+        {
+            try
+            {
+                var context = LaunchContextProvider?.Invoke();
+                return context != null && context.TryGetValue(Constants.LaunchVersionKey, out var v)
+                    ? (v as string)?.Trim()
+                    : null;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn(AudienceLogs.LaunchContextProviderThrew(ex));
+                return null;
+            }
         }
 
         // Fires install_referrer_received exactly once per install. Cache

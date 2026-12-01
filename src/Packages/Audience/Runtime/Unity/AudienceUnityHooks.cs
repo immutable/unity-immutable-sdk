@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using Immutable.Audience.Unity.Mobile;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.Scripting;
 
 [assembly: AlwaysLinkAssembly]
@@ -28,6 +29,11 @@ namespace Immutable.Audience.Unity
             // Avoid stacked subscriptions on reload.
             Application.quitting -= ImmutableAudience.Shutdown;
             Application.quitting += ImmutableAudience.Shutdown;
+
+            SceneManager.sceneLoaded -= OnSceneLoaded;
+            SceneManager.sceneLoaded += OnSceneLoaded;
+            SceneManager.sceneUnloaded -= OnSceneUnloaded;
+            SceneManager.sceneUnloaded += OnSceneUnloaded;
 
             _persistentDataPath = Application.persistentDataPath;
             ImmutableAudience.DefaultPersistentDataPathProvider = () => Application.persistentDataPath;
@@ -81,6 +87,19 @@ namespace Immutable.Audience.Unity
 #endif
 
             UnityLifecycleBridge.EnsureExists();
+        }
+
+        // A throw in either scene hook would stop the handlers after ours, including the game's own.
+        private static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            try { ImmutableAudience.OnSceneLoaded(scene.name, mode == LoadSceneMode.Additive, scene.handle); }
+            catch (Exception ex) { Log.Warn(AudienceLogs.SceneHookThrew(ex)); }
+        }
+
+        private static void OnSceneUnloaded(Scene scene)
+        {
+            try { ImmutableAudience.OnSceneUnloaded(scene.handle); }
+            catch (Exception ex) { Log.Warn(AudienceLogs.SceneHookThrew(ex)); }
         }
 
         // Warms the install referrer cache for the next launch and returns

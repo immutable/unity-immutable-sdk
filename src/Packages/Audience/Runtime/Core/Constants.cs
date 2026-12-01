@@ -16,6 +16,10 @@ namespace Immutable.Audience
         internal const int MaxClockSkewFutureHours = 24; // Backend rejects eventTimestamp further ahead than this.
         internal const int MaxFieldLength = 256; // Backend schema limit.
         internal const int ControlPlaneRequestTimeoutSeconds = 30;
+        internal const int DefaultAutocapturePerSession = 50;
+
+        // Game version key in the launch properties the Unity layer supplies.
+        internal const string LaunchVersionKey = "version";
 
         internal const string LibraryName = "com.immutable.audience";
         internal const string LibraryVersion = "0.7.3";

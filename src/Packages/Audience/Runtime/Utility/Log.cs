@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Immutable.Audience
 {
@@ -198,6 +199,23 @@ namespace Immutable.Audience
         internal static string GAIDFetchThrew(Exception ex) =>
             $"GAID fetch threw {ex.GetType().Name}: {ex.Message}. " +
             "gaid will not ship on game_launch this session; next launch retries.";
+
+        // ---- Autocapture ----
+
+        internal static string AutocaptureSent(string eventName, Dictionary<string, object>? properties) =>
+            properties == null || properties.Count == 0
+                ? $"Autocaptured {eventName}."
+                : $"Autocaptured {eventName}: " + string.Join(", ", properties.Select(p => $"{p.Key}={p.Value}"));
+
+        internal static string AutocaptureCapReached(string eventName) =>
+            $"Autocapture cap reached for {eventName}. Later events this session are dropped.";
+
+        internal static string SceneHookThrew(Exception ex) =>
+            $"Scene hook threw {ex.GetType().Name}: {ex.Message}. The scene event was skipped.";
+
+        internal static string AppVersionWriteFailed(Exception ex) =>
+            $"Failed to save the app version: {ex.GetType().Name}: {ex.Message}. " +
+            "first_launch or app_updated may repeat on the next launch.";
 
         // ---- Identity ----
 

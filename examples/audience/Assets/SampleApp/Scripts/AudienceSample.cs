@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.UIElements;
 
 namespace Immutable.Audience.Samples.SampleApp
@@ -154,6 +155,29 @@ namespace Immutable.Audience.Samples.SampleApp
             var echo = new Dictionary<string, object> { ["event"] = f.Name };
             if (props != null) echo["properties"] = props;
             return Json.Serialize(echo, 2);
+        });
+
+        // Loads or unloads an empty extra scene additively, to trigger a scene
+        // load without leaving the sample. The load callback fires next frame.
+        private const string ExtraSceneName = "SampleAppExtraScene";
+        private bool _extraSceneLoaded;
+
+        private void OnLoadScene() => RunAndLog("loadScene()", () =>
+        {
+            if (_extraSceneLoaded)
+            {
+                SceneManager.UnloadSceneAsync(ExtraSceneName);
+                _extraSceneLoaded = false;
+                SetLoadSceneButton(false);
+                return $"unloading {ExtraSceneName}";
+            }
+            // LoadScene only logs a Unity error for a scene missing from the build, which would still read as Ok here.
+            if (!Application.CanStreamedLevelBeLoaded(ExtraSceneName))
+                throw new InvalidOperationException($"{ExtraSceneName} is not in the build settings");
+            SceneManager.LoadScene(ExtraSceneName, LoadSceneMode.Additive);
+            _extraSceneLoaded = true;
+            SetLoadSceneButton(true);
+            return $"loading {ExtraSceneName} (additive)";
         });
 
         // ---- SDK action handlers: consent ----
@@ -335,6 +359,10 @@ namespace Immutable.Audience.Samples.SampleApp
                 EnableMobileAttribution = form.EnableMobileAttribution,
                 OnError                 = onError,
             };
+            var autocapture = CaptureAutocaptureForm();
+            config.Autocapture.Scenes.Enabled  = autocapture.scenes;
+            config.Autocapture.FirstLaunch.Enabled = autocapture.firstLaunch;
+            config.Autocapture.AppUpdated.Enabled  = autocapture.appUpdated;
             if (form.FlushIntervalMs is int flushMs && flushMs > 0)
             {
                 if (flushMs < 1000)
@@ -356,6 +384,9 @@ namespace Immutable.Audience.Samples.SampleApp
                 ["debug"]                    = config.Debug,
                 ["testMode"]                 = config.TestMode,
                 ["enableMobileAttribution"]  = config.EnableMobileAttribution,
+                ["autocapture"]              = $"scenes={config.Autocapture.Scenes.Enabled}, " +
+                                               $"firstLaunch={config.Autocapture.FirstLaunch.Enabled}, " +
+                                               $"appUpdated={config.Autocapture.AppUpdated.Enabled}",
                 ["flushIntervalSeconds"]     = config.FlushIntervalSeconds,
                 ["flushSize"]                = config.FlushSize,
                 ["shutdownFlushTimeoutMs"]   = config.ShutdownFlushTimeoutMs,

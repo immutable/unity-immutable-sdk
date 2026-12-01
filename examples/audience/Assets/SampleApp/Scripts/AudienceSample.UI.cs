@@ -54,6 +54,8 @@ namespace Immutable.Audience.Samples.SampleApp
         private Toggle _testMode;
         private DropdownField _initialConsent;
         private Toggle _debug, _enableMobileAttribution;
+        private Toggle _autoScenes, _autoFirstLaunch, _autoAppUpdated;
+        private Label _autoSummary;
         private Button _btnInit, _btnFlush, _btnReset, _btnShutdown, _btnRequestAtt;
 
         // ---- UXML element fields (Consent tab) ----
@@ -64,7 +66,7 @@ namespace Immutable.Audience.Samples.SampleApp
 
         private VisualElement _typedEventsHost;
         private TextField _customEventName, _customEventProps;
-        private Button _btnCustomEvent;
+        private Button _btnCustomEvent, _btnLoadScene;
 
         // ---- UXML element fields (Identity tab) ----
 
@@ -184,10 +186,14 @@ namespace Immutable.Audience.Samples.SampleApp
             _debug                    = Require<Toggle>("debug");
             _testMode                 = Require<Toggle>("test-mode");
             _enableMobileAttribution  = Require<Toggle>("enable-mobile-attribution");
+            _autoScenes           = Require<Toggle>("autocapture-scenes");
+            _autoFirstLaunch          = Require<Toggle>("autocapture-first-launch");
+            _autoAppUpdated           = Require<Toggle>("autocapture-app-updated");
+            _autoSummary              = Require<Label>("autocapture-summary");
             // Inject a tick Label — Unity 2021.3 runtime panels render the
             // checked state as a plain coloured square otherwise. USS hides
             // the tick when unchecked.
-            foreach (var toggle in new[] { _debug, _testMode, _enableMobileAttribution })
+            foreach (var toggle in new[] { _debug, _testMode, _enableMobileAttribution, _autoScenes, _autoFirstLaunch, _autoAppUpdated })
             {
                 var checkmark = toggle.Q<VisualElement>(className: "unity-toggle__checkmark");
                 if (checkmark == null) continue;
@@ -218,6 +224,7 @@ namespace Immutable.Audience.Samples.SampleApp
             _customEventName  = Require<TextField>("custom-event-name");
             _customEventProps = Require<TextField>("custom-event-props");
             _btnCustomEvent   = Require<Button>("btn-custom-event");
+            _btnLoadScene     = Require<Button>("btn-load-scene");
 
             _identityUserId       = Require<Label>("identity-user-id");
             _identityIdentityType = Require<Label>("identity-identity-type");
@@ -327,6 +334,9 @@ namespace Immutable.Audience.Samples.SampleApp
             _initialConsent.RegisterValueChangedCallback(_ => RefreshStatusBar());
             _baseUrl.RegisterValueChangedCallback(_ => RefreshStatusBar());
             _enableMobileAttribution.RegisterValueChangedCallback(_ => UpdateAttButtonGate());
+            foreach (var toggle in new[] { _autoScenes, _autoFirstLaunch, _autoAppUpdated })
+                toggle.RegisterValueChangedCallback(_ => RefreshAutocaptureSummary());
+            RefreshAutocaptureSummary();
 
             _btnInit.clicked += OnInit;
 
@@ -338,6 +348,7 @@ namespace Immutable.Audience.Samples.SampleApp
             _btnIdentifyTraits.clicked += OnIdentifyTraits;
             _btnAlias.clicked += OnAlias;
             _btnCustomEvent.clicked += OnSendCustomEvent;
+            _btnLoadScene.clicked += OnLoadScene;
 
             var btnCopyLog = Require<Button>("btn-copy-log");
             btnCopyLog.clicked += () =>
@@ -703,6 +714,27 @@ namespace Immutable.Audience.Samples.SampleApp
                 enableMobileAttribution: _enableMobileAttribution.value,
                 flushIntervalMs:         flushIntervalMs,
                 flushSize:               flushSize);
+        }
+
+        // The Setup tab's autocapture switches.
+        internal (bool scenes, bool firstLaunch, bool appUpdated) CaptureAutocaptureForm() =>
+            (_autoScenes.value, _autoFirstLaunch.value, _autoAppUpdated.value);
+
+        // Names the groups that are on, so the state shows while the accordion is closed.
+        private void RefreshAutocaptureSummary()
+        {
+            var on = new List<string>();
+            if (_autoScenes.value) on.Add("scenes");
+            if (_autoFirstLaunch.value) on.Add("first launch");
+            if (_autoAppUpdated.value) on.Add("app updated");
+            _autoSummary.text = on.Count == 3 ? "all on" : on.Count == 0 ? "all off" : string.Join(", ", on);
+        }
+
+        // "Unload Scene" while the extra scene is loaded, "Load Scene" otherwise.
+        private void SetLoadSceneButton(bool loaded)
+        {
+            _btnLoadScene.Q<Label>(className: "btn-label").text = loaded ? "Unload Scene" : "Load Scene";
+            _btnLoadScene.Q<Label>(className: "btn-sig").text = loaded ? "SceneManager.UnloadSceneAsync()" : "SceneManager.LoadScene(additive)";
         }
 
         // Snapshot of the identify form on the Identity tab.
