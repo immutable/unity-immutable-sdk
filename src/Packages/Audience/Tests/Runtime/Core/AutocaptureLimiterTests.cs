@@ -23,7 +23,7 @@ namespace Immutable.Audience.Tests
         [Test]
         public void TryAdmit_AdmitsUpToTheCapThenStops()
         {
-            var limiter = MakeLimiter(g => g.MaxPerSession = 3);
+            var limiter = MakeLimiter(g => g.MaxEventsPerSession = 3);
 
             var results = Enumerable.Range(0, 5)
                 .Select(_ => limiter.TryAdmit(Group, ConsentLevel.Anonymous, "s1").allowed)
@@ -35,7 +35,7 @@ namespace Immutable.Audience.Tests
         [Test]
         public void TryAdmit_WarnsOncePerSession_AndANewSessionStartsFresh()
         {
-            var limiter = MakeLimiter(g => g.MaxPerSession = 1);
+            var limiter = MakeLimiter(g => g.MaxEventsPerSession = 1);
             limiter.TryAdmit(Group, ConsentLevel.Anonymous, "s1");
 
             Assert.AreEqual((false, true), limiter.TryAdmit(Group, ConsentLevel.Anonymous, "s1"));
@@ -56,7 +56,7 @@ namespace Immutable.Audience.Tests
         [Test]
         public void TryAdmit_BelowMinimumConsent_AdmitsNothingAndKeepsTheCap()
         {
-            var limiter = MakeLimiter(g => g.MaxPerSession = 1);
+            var limiter = MakeLimiter(g => g.MaxEventsPerSession = 1);
 
             Assert.IsFalse(limiter.TryAdmit(Group, ConsentLevel.None, "s1").allowed);
             Assert.IsFalse(limiter.TryAdmit(Group, ConsentLevel.None, "s1").allowed);
@@ -106,7 +106,7 @@ namespace Immutable.Audience.Tests
         [TestCase(-5, 1.0, false)]
         public void TryAdmit_RateAndCapBoundaries_AreClamped(int cap, double rate, bool admitsFirst)
         {
-            var limiter = MakeLimiter(g => { g.MaxPerSession = cap; g.SampleRate = rate; });
+            var limiter = MakeLimiter(g => { g.MaxEventsPerSession = cap; g.SessionSampleRate = rate; });
 
             Assert.AreEqual(admitsFirst, limiter.TryAdmit(Group, ConsentLevel.Full, "s1").allowed);
         }
@@ -114,7 +114,7 @@ namespace Immutable.Audience.Tests
         [Test]
         public void TryAdmit_Sampling_IsDecidedPerSessionAndMatchesTheRate()
         {
-            var limiter = MakeLimiter(g => { g.SampleRate = 0.1; g.MaxPerSession = 5; });
+            var limiter = MakeLimiter(g => { g.SessionSampleRate = 0.1; g.MaxEventsPerSession = 5; });
             var sampledIn = 0;
 
             for (var i = 0; i < 10_000; i++)
@@ -143,7 +143,7 @@ namespace Immutable.Audience.Tests
         [Test]
         public void TryAdmit_ConcurrentCallers_NeverExceedTheCap()
         {
-            var limiter = MakeLimiter(g => g.MaxPerSession = 50);
+            var limiter = MakeLimiter(g => g.MaxEventsPerSession = 50);
             var admitted = 0;
 
             Parallel.For(0, 800, _ =>

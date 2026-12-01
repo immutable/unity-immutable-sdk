@@ -100,8 +100,8 @@ namespace Immutable.Audience
 
         private static (bool enabled, int max, double rate) Snapshot(AutocaptureGroupConfig group) => (
             group.Enabled,
-            Math.Max(0, group.MaxPerSession),
-            double.IsNaN(group.SampleRate) ? 0 : Math.Min(1, Math.Max(0, group.SampleRate)));
+            Math.Max(0, group.MaxEventsPerSession),
+            double.IsNaN(group.SessionSampleRate) ? 0 : Math.Min(1, Math.Max(0, group.SessionSampleRate)));
 
         private static bool IsSampledIn(double rate, string sessionId, AutocaptureGroup group)
         {

@@ -376,6 +376,7 @@ namespace Immutable.Audience
             TrackAutocapture(AutocaptureGroup.Scenes, "scene_unloaded", new Dictionary<string, object>
             {
                 ["scene_name"] = name,
+                ["load_mode"] = "additive",
             });
         }
 

@@ -20,8 +20,9 @@ namespace Immutable.Audience
         /// <c>scene_name</c>, <c>load_mode</c> (<c>single</c> or <c>additive</c>)
         /// and <c>previous_scene_name</c> (the screen that was current, which is
         /// the last single-mode scene; left out for the first one). Also sends
-        /// <c>scene_unloaded</c> with <c>scene_name</c> when a scene that was
-        /// loaded additively is unloaded. Needs <see cref="ConsentLevel.Anonymous"/>.
+        /// <c>scene_unloaded</c> with <c>scene_name</c> and <c>load_mode</c>
+        /// (always <c>additive</c> for now) when a scene that was loaded
+        /// additively is unloaded. Needs <see cref="ConsentLevel.Anonymous"/>.
         /// On by default, at most 50 events per session across both.
         /// </summary>
         /// <remarks>
@@ -46,7 +47,7 @@ namespace Immutable.Audience
         /// A game that adds the SDK for the first time reports every player on
         /// their next launch, including players who installed it long ago, so
         /// the first day's count is not a count of new installs. Leave
-        /// <c>SampleRate</c> at 1: a player sampled out never sends it later.
+        /// <c>SessionSampleRate</c> at 1: a player sampled out never sends it later.
         /// If consent is below Anonymous when <see cref="ImmutableAudience.Init"/>
         /// runs on that first launch, the event is held and sent when consent
         /// rises later in the same run of the game. The launch is recorded at
@@ -57,7 +58,7 @@ namespace Immutable.Audience
         /// again; on desktop the folder usually survives. Needs the game
         /// version, which the Unity layer supplies.
         /// </remarks>
-        public AutocaptureGroupConfig FirstLaunch { get; } = new AutocaptureGroupConfig { MaxPerSession = 1 };
+        public AutocaptureGroupConfig FirstLaunch { get; } = new AutocaptureGroupConfig { MaxEventsPerSession = 1 };
 
         /// <summary>
         /// Sends an <c>app_updated</c> event on the first launch after the
@@ -68,13 +69,13 @@ namespace Immutable.Audience
         /// <remarks>
         /// Compares the Player Settings version string, so builds that keep
         /// the same version send nothing. A downgrade also sends the event.
-        /// Leave <c>SampleRate</c> at 1: a player sampled out never sends it later.
+        /// Leave <c>SessionSampleRate</c> at 1: a player sampled out never sends it later.
         /// If consent is below Anonymous when <see cref="ImmutableAudience.Init"/>
         /// runs on that launch, the event is held and sent when consent rises
         /// later in the same run of the game, and never otherwise. Needs the
         /// game version, which the Unity layer supplies.
         /// </remarks>
-        public AutocaptureGroupConfig AppUpdated { get; } = new AutocaptureGroupConfig { MaxPerSession = 1 };
+        public AutocaptureGroupConfig AppUpdated { get; } = new AutocaptureGroupConfig { MaxEventsPerSession = 1 };
     }
 
     /// <summary>
@@ -91,7 +92,7 @@ namespace Immutable.Audience
         /// Most events the group sends per session; later ones are dropped.
         /// There is no unlimited setting, and 0 or less captures nothing.
         /// </summary>
-        public int MaxPerSession { get; set; } = Constants.DefaultAutocapturePerSession;
+        public int MaxEventsPerSession { get; set; } = Constants.DefaultAutocapturePerSession;
 
         /// <summary>
         /// Share of sessions that send this group's events, from 0 to 1.
@@ -99,6 +100,6 @@ namespace Immutable.Audience
         /// journey. Values outside 0 to 1 are clamped and NaN counts as 0.
         /// Default 1 (every session).
         /// </summary>
-        public double SampleRate { get; set; } = 1.0;
+        public double SessionSampleRate { get; set; } = 1.0;
     }
 }

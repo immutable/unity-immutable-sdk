@@ -150,7 +150,7 @@ namespace Immutable.Audience.Tests
         public void OnSceneLoaded_NewSessionStartsAFreshCap()
         {
             var config = MakeConfig();
-            config.Autocapture.Scenes.MaxPerSession = 1;
+            config.Autocapture.Scenes.MaxEventsPerSession = 1;
             ImmutableAudience.Init(config);
             ImmutableAudience.OnSceneLoaded("A", additive: false);
             ImmutableAudience.OnSceneLoaded("B", additive: false);
@@ -200,6 +200,7 @@ namespace Immutable.Audience.Tests
 
             var unloads = Blobs("scene_unloaded");
             StringAssert.Contains("\"scene_name\":\"Settings\"", unloads.Single());
+            StringAssert.Contains("\"load_mode\":\"additive\"", unloads.Single());
             ImmutableAudience.OnSceneUnloaded(handle: 2);
             Assert.AreEqual(1, Blobs("scene_unloaded").Count, "an unload is reported once");
         }
@@ -221,7 +222,7 @@ namespace Immutable.Audience.Tests
         public void OnSceneUnloaded_NeedsAReportedLoad_WhenTheCapDroppedIt()
         {
             var config = MakeConfig();
-            config.Autocapture.Scenes.MaxPerSession = 1;
+            config.Autocapture.Scenes.MaxEventsPerSession = 1;
             ImmutableAudience.Init(config);
             ImmutableAudience.OnSceneLoaded("Menu", additive: false, handle: 1);
             ImmutableAudience.OnSceneLoaded("Settings", additive: true, handle: 2);

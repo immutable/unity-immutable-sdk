@@ -60,8 +60,8 @@ namespace Immutable.Audience.Tests
             var group = new AudienceConfig().Autocapture.Scenes;
 
             Assert.IsTrue(group.Enabled);
-            Assert.AreEqual(50, group.MaxPerSession);
-            Assert.AreEqual(1.0, group.SampleRate);
+            Assert.AreEqual(50, group.MaxEventsPerSession);
+            Assert.AreEqual(1.0, group.SessionSampleRate);
         }
 
         [Test]
@@ -72,8 +72,8 @@ namespace Immutable.Audience.Tests
             foreach (var group in new[] { autocapture.FirstLaunch, autocapture.AppUpdated })
             {
                 Assert.IsTrue(group.Enabled);
-                Assert.AreEqual(1, group.MaxPerSession);
-                Assert.AreEqual(1.0, group.SampleRate);
+                Assert.AreEqual(1, group.MaxEventsPerSession);
+                Assert.AreEqual(1.0, group.SessionSampleRate);
             }
         }
     }
