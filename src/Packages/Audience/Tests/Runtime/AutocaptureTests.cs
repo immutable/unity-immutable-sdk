@@ -343,7 +343,7 @@ namespace Immutable.Audience.Tests
 
             var blob = Blobs("app_updated").Single();
             StringAssert.Contains("\"previous_version\":\"1.0.0\"", blob);
-            StringAssert.Contains("\"current_version\":\"1.1.0\"", blob);
+            StringAssert.Contains("\"version\":\"1.1.0\"", blob);
         }
 
         [Test]
@@ -444,7 +444,7 @@ namespace Immutable.Audience.Tests
 
             var blob = Blobs("app_updated").Single();
             StringAssert.Contains("\"previous_version\":\"1.0.0\"", blob);
-            StringAssert.Contains("\"current_version\":\"1.1.0\"", blob);
+            StringAssert.Contains("\"version\":\"1.1.0\"", blob);
         }
 
         [Test]
@@ -496,7 +496,7 @@ namespace Immutable.Audience.Tests
 
             var blob = Blobs("app_updated").Single();
             StringAssert.Contains("\"previous_version\":\"2.0.0\"", blob);
-            StringAssert.Contains("\"current_version\":\"1.0.0\"", blob);
+            StringAssert.Contains("\"version\":\"1.0.0\"", blob);
         }
 
         [Test]

@@ -1541,7 +1541,7 @@ namespace Immutable.Audience
                 TrackAutocaptureOrHold(AutocaptureGroup.AppUpdated, "app_updated", new Dictionary<string, object>
                 {
                     ["previous_version"] = previousVersion!,
-                    ["current_version"] = version!,
+                    [Constants.LaunchVersionKey] = version!,
                 });
         }
 

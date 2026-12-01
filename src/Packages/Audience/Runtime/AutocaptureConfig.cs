@@ -62,7 +62,7 @@ namespace Immutable.Audience
         /// <summary>
         /// Sends an <c>app_updated</c> event on the first launch after the
         /// game version changes, with <c>previous_version</c> and
-        /// <c>current_version</c>. Needs <see cref="ConsentLevel.Anonymous"/>.
+        /// <c>version</c>, the same key <c>game_launch</c> uses. Needs <see cref="ConsentLevel.Anonymous"/>.
         /// On by default.
         /// </summary>
         /// <remarks>
