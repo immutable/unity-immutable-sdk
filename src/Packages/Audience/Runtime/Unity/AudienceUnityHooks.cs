@@ -28,6 +28,8 @@ namespace Immutable.Audience.Unity
             // Avoid stacked subscriptions on reload.
             Application.quitting -= ImmutableAudience.Shutdown;
             Application.quitting += ImmutableAudience.Shutdown;
+            Application.logMessageReceivedThreaded -= OnLogMessageReceived;
+            Application.logMessageReceivedThreaded += OnLogMessageReceived;
 
             _persistentDataPath = Application.persistentDataPath;
             ImmutableAudience.DefaultPersistentDataPathProvider = () => Application.persistentDataPath;
@@ -81,6 +83,18 @@ namespace Immutable.Audience.Unity
 #endif
 
             UnityLifecycleBridge.EnsureExists();
+        }
+
+        // Threaded variant: fires from background threads/jobs too, not just main.
+        private static void OnLogMessageReceived(string condition, string stackTrace, LogType type)
+        {
+            if (type != LogType.Exception) return;
+
+            var (exceptionType, message) = ImmutableAudience.SplitExceptionCondition(condition);
+
+            // A throw here would surface inside Unity's log dispatch.
+            try { ImmutableAudience.CaptureException(exceptionType, message, stackTrace); }
+            catch { }
         }
 
         // Warms the install referrer cache for the next launch and returns
