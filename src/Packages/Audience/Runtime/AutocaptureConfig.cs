@@ -47,11 +47,12 @@ namespace Immutable.Audience
         /// their next launch, including players who installed it long ago, so
         /// the first day's count is not a count of new installs. Leave
         /// <c>SampleRate</c> at 1: a player sampled out never sends it later.
-        /// Sent only if consent is already Anonymous or Full when
-        /// <see cref="ImmutableAudience.Init"/> runs on that first launch. The
-        /// launch is recorded at any consent level, so a player who consents
-        /// afterwards, even in the same session, does not send it. Players who
-        /// already ran an older SDK version are recorded without an event.
+        /// If consent is below Anonymous when <see cref="ImmutableAudience.Init"/>
+        /// runs on that first launch, the event is held and sent when consent
+        /// rises later in the same run of the game. The launch is recorded at
+        /// any consent level, so a player who never consents, or who quits
+        /// first, never sends it. Players who already ran an older SDK version
+        /// are recorded without an event.
         /// Reinstalling clears the data folder on mobile, so the event sends
         /// again; on desktop the folder usually survives. Needs the game
         /// version, which the Unity layer supplies.
@@ -68,8 +69,9 @@ namespace Immutable.Audience
         /// Compares the Player Settings version string, so builds that keep
         /// the same version send nothing. A downgrade also sends the event.
         /// Leave <c>SampleRate</c> at 1: a player sampled out never sends it later.
-        /// Sent only if consent is Anonymous or Full when
-        /// <see cref="ImmutableAudience.Init"/> runs on that launch. Needs the
+        /// If consent is below Anonymous when <see cref="ImmutableAudience.Init"/>
+        /// runs on that launch, the event is held and sent when consent rises
+        /// later in the same run of the game, and never otherwise. Needs the
         /// game version, which the Unity layer supplies.
         /// </remarks>
         public AutocaptureGroupConfig AppUpdated { get; } = new AutocaptureGroupConfig { MaxPerSession = 1 };

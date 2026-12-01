@@ -415,9 +415,68 @@ namespace Immutable.Audience.Tests
             Assert.IsEmpty(Blobs("app_updated"), "a later consent upgrade must not send a stale app_updated");
         }
 
-        [Test]
-        public void Init_ConsentGrantedAfterInit_InTheSameSession_DoesNotSendFirstLaunch()
+        [TestCase(ConsentLevel.Anonymous)]
+        [TestCase(ConsentLevel.Full)]
+        public void Init_ConsentGrantedLaterInTheSameRun_SendsFirstLaunchOnce(ConsentLevel granted)
         {
+            UseVersion("1.0.0");
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.None));
+            Assert.IsEmpty(Blobs("first_launch"), "nothing is sent while consent is None");
+
+            ImmutableAudience.SetConsent(granted);
+            ImmutableAudience.SetConsent(ConsentLevel.None);
+            ImmutableAudience.SetConsent(granted);
+
+            Assert.AreEqual(1, Blobs("first_launch").Count, "held once, never replayed by a later consent change");
+        }
+
+        [Test]
+        public void Init_VersionChangeThenConsentLaterInTheSameRun_SendsAppUpdatedWithBothVersions()
+        {
+            UseVersion("1.0.0");
+            ImmutableAudience.Init(MakeConfig());
+            ImmutableAudience.Shutdown();
+            UseVersion("1.1.0");
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.None));
+            Assert.IsEmpty(Blobs("app_updated"));
+
+            ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+
+            var blob = Blobs("app_updated").Single();
+            StringAssert.Contains("\"previous_version\":\"1.0.0\"", blob);
+            StringAssert.Contains("\"current_version\":\"1.1.0\"", blob);
+        }
+
+        [Test]
+        public void Init_HeldFirstLaunch_IsDroppedIfTheGameQuitsBeforeConsent()
+        {
+            UseVersion("1.0.0");
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.None));
+            ImmutableAudience.Shutdown();
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.None));
+
+            ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+
+            Assert.IsEmpty(Blobs("first_launch"), "the launch was recorded, so a later run is not a first launch");
+        }
+
+        [Test]
+        public void Init_HeldFirstLaunch_RespectsTheGroupSwitchWhenConsentArrives()
+        {
+            UseVersion("1.0.0");
+            var off = MakeConfig(ConsentLevel.None);
+            off.Autocapture.FirstLaunch.Enabled = false;
+            ImmutableAudience.Init(off);
+
+            ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+
+            Assert.IsEmpty(Blobs("first_launch"));
+        }
+
+        [Test]
+        public void Init_ExistingPlayer_ConsentingLater_SendsNothing()
+        {
+            Directory.CreateDirectory(AudiencePaths.QueueDir(_testDir));
             UseVersion("1.0.0");
             ImmutableAudience.Init(MakeConfig(ConsentLevel.None));
 

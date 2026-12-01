@@ -102,6 +102,9 @@ namespace Immutable.Audience
         // previous scene names stay right.
         private static volatile SceneTracker _scenes = new SceneTracker();
 
+        // first_launch and app_updated decided at Init while consent was too low.
+        private static readonly PendingAutocapture _pendingAutocapture = new PendingAutocapture();
+
         /// <summary>
         /// True between <see cref="Init"/> and <see cref="Shutdown"/>.
         /// </summary>
@@ -776,6 +779,7 @@ namespace Immutable.Audience
             }
 
             newSession?.Start();
+            if (level != ConsentLevel.None) SendPendingAutocapture();
 
             SyncConsentToBackend(config, level, anonymousIdForPut);
         }
@@ -1015,6 +1019,7 @@ namespace Immutable.Audience
 
                 _config = null;
                 _autocapture = null;
+                _pendingAutocapture.Clear();
                 _scenes.ForgetAdditive();
                 _store = null;
                 _state = _state with { UserId = null, IdentityType = null };
@@ -1509,15 +1514,31 @@ namespace Immutable.Audience
         // Marks the first launch of an install and the first launch on a new
         // game version. The version is saved at every consent level and with
         // the group switched off, so a later change never sends a stale event.
+        // A player who starts at None and consents later, as a consent popup does,
+        // would otherwise never send first_launch: the launch is recorded at Init
+        // at any consent level. Hold the event until consent allows it.
+        private static void TrackAutocaptureOrHold(AutocaptureGroup group, string eventName, Dictionary<string, object>? properties)
+        {
+            if (_pendingAutocapture.TryHold(() => _state.Level, group, eventName, properties)) return;
+            TrackAutocapture(group, eventName, properties);
+        }
+
+        private static void SendPendingAutocapture()
+        {
+            // An item still below its minimum is held again.
+            foreach (var item in _pendingAutocapture.TakeAll())
+                TrackAutocaptureOrHold(item.Group, item.EventName, item.Properties);
+        }
+
         private static void FireAppVersionEvents(AudienceConfig config, bool hadPriorState)
         {
             var version = ReadLaunchVersion();
             var (kind, previousVersion) = AppVersionTracker.Observe(config.PersistentDataPath!, version, hadPriorState);
 
             if (kind == AppLaunchKind.FirstLaunch)
-                TrackAutocapture(AutocaptureGroup.FirstLaunch, "first_launch", null);
+                TrackAutocaptureOrHold(AutocaptureGroup.FirstLaunch, "first_launch", null);
             else if (kind == AppLaunchKind.Updated)
-                TrackAutocapture(AutocaptureGroup.AppUpdated, "app_updated", new Dictionary<string, object>
+                TrackAutocaptureOrHold(AutocaptureGroup.AppUpdated, "app_updated", new Dictionary<string, object>
                 {
                     ["previous_version"] = previousVersion!,
                     ["current_version"] = version!,
