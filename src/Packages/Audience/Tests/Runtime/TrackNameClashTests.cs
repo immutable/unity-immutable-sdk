@@ -33,6 +33,8 @@ namespace Immutable.Audience.Tests
             Log.Writer = _priorWriter;
             ImmutableAudience.ResetState();
             ImmutableAudience.LaunchContextProvider = null;
+            ImmutableAudience.MobileInstallReferrerProvider = null;
+            ImmutableAudience.MobileATTStatusProvider = null;
             Identity.Reset(_testDir);
             if (Directory.Exists(_testDir))
                 Directory.Delete(_testDir, recursive: true);
@@ -64,6 +66,9 @@ namespace Immutable.Audience.Tests
 
         private List<string> ClashWarnings() =>
             _lines.Where(l => l.Contains("WARN") && l.Contains("already captures automatically")).ToList();
+
+        private List<string> BuiltInWarnings() =>
+            _lines.Where(l => l.Contains("WARN") && l.Contains("always sends itself")).ToList();
 
         private int Sent(string eventName)
         {
@@ -160,9 +165,145 @@ namespace Immutable.Audience.Tests
             ImmutableAudience.Init(MakeConfig());
 
             ImmutableAudience.Track("level_complete");
-            ImmutableAudience.Track("game_launch");
+            ImmutableAudience.Track("Game_Launch");
 
             Assert.IsEmpty(ClashWarnings());
+            Assert.IsEmpty(BuiltInWarnings());
+        }
+
+        [TestCase("game_launch")]
+        [TestCase("session_start")]
+        [TestCase("session_end")]
+        [TestCase("session_heartbeat")]
+        [TestCase("tracking_authorization_changed")]
+        [TestCase("install_referrer_received")]
+        public void Track_BuiltInName_WarnsOnceSayingItCannotBeSwitchedOffAndStillSends(string eventName)
+        {
+            ImmutableAudience.Init(MakeConfig());
+            var before = Sent(eventName);
+
+            ImmutableAudience.Track(eventName);
+            ImmutableAudience.Track(eventName);
+            ImmutableAudience.Track(eventName, new Dictionary<string, object> { ["level"] = 2 });
+
+            var warning = BuiltInWarnings().Single();
+            StringAssert.Contains($"Track(\"{eventName}\")", warning);
+            StringAssert.Contains("cannot be switched off", warning);
+            StringAssert.DoesNotContain("Autocapture", warning);
+            Assert.IsEmpty(ClashWarnings());
+            Assert.AreEqual(before + 3, Sent(eventName));
+        }
+
+        [TestCase("game_launch")]
+        [TestCase("session_start")]
+        [TestCase("session_end")]
+        [TestCase("session_heartbeat")]
+        [TestCase("tracking_authorization_changed")]
+        [TestCase("install_referrer_received")]
+        public void Track_TypedEventWithABuiltInName_Warns(string eventName)
+        {
+            ImmutableAudience.Init(MakeConfig());
+            var before = Sent(eventName);
+
+            ImmutableAudience.Track(new NamedEvent(eventName));
+            ImmutableAudience.Track(new NamedEvent(eventName));
+
+            StringAssert.Contains(eventName, BuiltInWarnings().Single());
+            Assert.AreEqual(before + 2, Sent(eventName));
+        }
+
+        [Test]
+        public void Track_EachBuiltInNameWarnsSeparately()
+        {
+            ImmutableAudience.Init(MakeConfig());
+
+            ImmutableAudience.Track("game_launch");
+            ImmutableAudience.Track("session_start");
+            ImmutableAudience.Track("game_launch");
+
+            Assert.AreEqual(2, BuiltInWarnings().Count);
+        }
+
+        [Test]
+        public void Track_BuiltInNameWarnsEvenWithEveryAutocaptureGroupOff()
+        {
+            var config = MakeConfig();
+            config.Autocapture.Scenes.Enabled = false;
+            config.Autocapture.FirstLaunch.Enabled = false;
+            config.Autocapture.AppUpdated.Enabled = false;
+            ImmutableAudience.Init(config);
+
+            ImmutableAudience.Track("session_start");
+
+            Assert.AreEqual(1, BuiltInWarnings().Count);
+        }
+
+        [Test]
+        public void Track_AfterShutdownAndInit_WarnsAgainForABuiltInName()
+        {
+            ImmutableAudience.Init(MakeConfig());
+            ImmutableAudience.Track("game_launch");
+            ImmutableAudience.Shutdown();
+            ImmutableAudience.Init(MakeConfig());
+
+            ImmutableAudience.Track("game_launch");
+
+            Assert.AreEqual(2, BuiltInWarnings().Count);
+        }
+
+        [Test]
+        public void Track_BuiltInNameAtConsentNone_SendsNothingAndDoesNotWarn()
+        {
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.None));
+
+            ImmutableAudience.Track("game_launch");
+
+            Assert.IsEmpty(BuiltInWarnings());
+            Assert.AreEqual(0, Sent("game_launch"));
+        }
+
+        [Test]
+        public void TheSdksOwnBuiltInEvents_NeverWarn()
+        {
+            AttStatusStore.Save(_testDir, 2);
+            ImmutableAudience.LaunchContextProvider = () => new Dictionary<string, object> { ["version"] = "1.0" };
+            ImmutableAudience.MobileInstallReferrerProvider = () => "utm_source=google-play";
+            ImmutableAudience.MobileATTStatusProvider = () => 3;
+            var config = MakeConfig(ConsentLevel.Full);
+            config.EnableMobileAttribution = true;
+            ImmutableAudience.Init(config);
+            ImmutableAudience.Shutdown();
+
+            var blobs = Directory.GetFiles(AudiencePaths.QueueDir(_testDir), "*.json")
+                .Select(File.ReadAllText).ToList();
+            foreach (var name in new[]
+            {
+                "game_launch", "session_start", "session_end",
+                "install_referrer_received", "tracking_authorization_changed",
+            })
+            {
+                Assert.IsTrue(blobs.Any(b => b.Contains($"\"{name}\"")), $"{name} was not sent");
+            }
+            Assert.IsEmpty(BuiltInWarnings());
+            Assert.IsEmpty(ClashWarnings());
+        }
+
+        [Test]
+        public void EveryBuiltInEventConstant_IsInTheList()
+        {
+            var declared = typeof(BuiltInEvents)
+                .GetFields(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+                .Where(f => f.IsLiteral && f.FieldType == typeof(string))
+                .Select(f => (string)f.GetRawConstantValue())
+                .ToList();
+
+            Assert.IsNotEmpty(declared);
+            CollectionAssert.AreEquivalent(declared, BuiltInEvents.All);
+
+            var groupNames = System.Enum.GetValues(typeof(AutocaptureGroup)).Cast<AutocaptureGroup>()
+                .SelectMany(AutocaptureGroups.EventNames);
+            CollectionAssert.IsEmpty(groupNames.Intersect(BuiltInEvents.All),
+                "a name in both lists would share one once per name warning");
         }
 
         [Test]
