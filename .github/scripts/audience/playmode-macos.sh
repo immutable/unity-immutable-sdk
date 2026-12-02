@@ -32,9 +32,10 @@ copy_player_logs() {
   done
 }
 
+# Names only: the runner is shared, and command lines can carry other jobs' credentials.
 : > artifacts/processes-before.txt
 running="$(pgrep -f "Unity|PlayerWithTests" 2>/dev/null | paste -sd, -)"
-[ -z "$running" ] || ps -o pid,ppid,etime,command -p "$running" >> artifacts/processes-before.txt 2>/dev/null
+[ -z "$running" ] || ps -o pid,ppid,etime,comm -p "$running" >> artifacts/processes-before.txt 2>/dev/null
 for pid in $(workspace_players); do
   echo "stopping stale test player $pid" | tee -a artifacts/processes-before.txt
   kill "$pid" 2>/dev/null || true
