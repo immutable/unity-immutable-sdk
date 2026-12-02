@@ -3,7 +3,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using Immutable.Audience.Unity.Mobile;
 using UnityEngine;
 
 namespace Immutable.Audience.Unity
@@ -82,17 +81,9 @@ namespace Immutable.Audience.Unity
             var dpi = (int)Screen.dpi;
             if (dpi > 0) props["screen_dpi"] = dpi;
 
-            if (platform == RuntimePlatform.Android)
-                props["android_id"] = Truncate(SystemInfo.deviceUniqueIdentifier, 256);
-
-            if (platform == RuntimePlatform.IPhonePlayer)
-            {
-                var idfv = IDFVBridge.GetIDFV();
-                if (idfv != null) props["idfv"] = Truncate(idfv, 256);
-
-                // iOS baseline is 163 DPI (1×); 326 → 2×, 401-460 → 3×.
-                if (dpi > 0) props["screen_scale"] = (int)Math.Round(dpi / 163.0);
-            }
+            // iOS baseline is 163 DPI (1×); 326 → 2×, 401-460 → 3×.
+            if (platform == RuntimePlatform.IPhonePlayer && dpi > 0)
+                props["screen_scale"] = (int)Math.Round(dpi / 163.0);
 
             return props;
         }

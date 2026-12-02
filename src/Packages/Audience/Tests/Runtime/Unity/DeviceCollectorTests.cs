@@ -1,10 +1,8 @@
 #nullable enable
 
-using System;
 using System.Collections.Generic;
 using NUnit.Framework;
 using Immutable.Audience.Unity;
-using Immutable.Audience.Unity.Mobile;
 using UnityEngine;
 
 namespace Immutable.Audience.Tests
@@ -75,16 +73,6 @@ namespace Immutable.Audience.Tests
         }
 
         [Test]
-        public void CollectGameLaunchProperties_NonAndroid_DoesNotContainAndroidId()
-        {
-            // Regression guard: androidId must only appear on Android. Running
-            // tests on Editor/Standalone should never populate this field.
-            var props = DeviceCollector.CollectGameLaunchProperties();
-            Assert.IsFalse(props.ContainsKey("android_id"),
-                "android_id must not be present on non-Android platforms");
-        }
-
-        [Test]
         public void CollectGameLaunchProperties_ScreenDpi_AbsentWhenZero()
         {
             // Screen.dpi returns 0 on some Linux WMs; the implementation
@@ -95,50 +83,76 @@ namespace Immutable.Audience.Tests
         }
 
         // -----------------------------------------------------------------
-        // iOS-specific (IDFVBridge + screenScale)
+        // Hardware device ids are not sent: the SDK's own device_id replaces them
         // -----------------------------------------------------------------
 
-        private Func<string?>? _originalIDFVImpl;
+        private static readonly string[] NeverSentKeys = { "android_id", "idfv" };
 
-        [SetUp]
-        public void SetUp() => _originalIDFVImpl = IDFVBridge.Impl;
-
-        [TearDown]
-        public void TearDown() => IDFVBridge.Impl = _originalIDFVImpl!;
-
-        [Test]
-        public void CollectGameLaunchProperties_iOS_IdfvPresentWhenBridgeReturnsValue()
+        [TestCase(RuntimePlatform.Android)]
+        [TestCase(RuntimePlatform.IPhonePlayer)]
+        [TestCase(RuntimePlatform.WindowsPlayer)]
+        public void CollectGameLaunchProperties_NeverContainsHardwareDeviceIds(RuntimePlatform platform)
         {
-            IDFVBridge.Impl = () => "12345678-ABCD-ABCD-ABCD-123456789ABC";
-            var props = DeviceCollector.CollectGameLaunchProperties(RuntimePlatform.IPhonePlayer);
-            Assert.IsTrue(props.ContainsKey("idfv"), "idfv must be present when bridge returns a value");
-            Assert.AreEqual("12345678-ABCD-ABCD-ABCD-123456789ABC", props["idfv"]);
+            var props = DeviceCollector.CollectGameLaunchProperties(platform);
+            foreach (var key in NeverSentKeys)
+                Assert.IsFalse(props.ContainsKey(key), $"{key} must not be sent on {platform}");
         }
 
         [Test]
-        public void CollectGameLaunchProperties_iOS_IdfvAbsentWhenBridgeReturnsNull()
+        public void CollectGameLaunchProperties_Android_DoesNotSendDeviceUniqueIdentifierUnderAnyKey()
         {
-            IDFVBridge.Impl = () => null;
-            var props = DeviceCollector.CollectGameLaunchProperties(RuntimePlatform.IPhonePlayer);
-            Assert.IsFalse(props.ContainsKey("idfv"), "idfv must be absent when bridge returns null");
+            var uid = SystemInfo.deviceUniqueIdentifier;
+            if (string.IsNullOrEmpty(uid) || uid == SystemInfo.unsupportedIdentifier)
+                Assert.Ignore("no hardware identifier available on this machine");
+
+            var props = DeviceCollector.CollectGameLaunchProperties(RuntimePlatform.Android);
+            foreach (var kv in props)
+                Assert.AreNotEqual(uid, kv.Value, $"props[{kv.Key}] carries the hardware identifier");
         }
 
         [Test]
-        public void CollectGameLaunchProperties_NonIOS_DoesNotContainIdfv()
+        public void CollectGameLaunchProperties_Android_OtherPropertiesMatchDesktop()
         {
-            // IDFVBridge must never be called on non-iOS platforms.
-            IDFVBridge.Impl = () => "should-not-appear";
-            var props = DeviceCollector.CollectGameLaunchProperties();
-            Assert.IsFalse(props.ContainsKey("idfv"),
-                "idfv must not be present on non-iOS platforms");
+            // Android adds nothing platform-specific any more, so apart from the
+            // platform name its properties are the same as any other platform's.
+            var android = DeviceCollector.CollectGameLaunchProperties(RuntimePlatform.Android);
+            var desktop = DeviceCollector.CollectGameLaunchProperties(RuntimePlatform.WindowsPlayer);
+
+            CollectionAssert.AreEquivalent(desktop.Keys, android.Keys);
+            foreach (var key in desktop.Keys)
+            {
+                if (key == "platform") continue;
+                Assert.AreEqual(desktop[key], android[key], $"props[{key}] changed");
+            }
+            Assert.AreEqual("Android", android["platform"]);
         }
 
         [Test]
-        public void CollectGameLaunchProperties_iOS_PlatformIsIOS()
+        public void CollectGameLaunchProperties_iOS_OtherPropertiesMatchDesktopPlusScreenScale()
         {
-            IDFVBridge.Impl = () => null;
-            var props = DeviceCollector.CollectGameLaunchProperties(RuntimePlatform.IPhonePlayer);
-            Assert.AreEqual("iOS", props["platform"]);
+            var ios = DeviceCollector.CollectGameLaunchProperties(RuntimePlatform.IPhonePlayer);
+            var desktop = DeviceCollector.CollectGameLaunchProperties(RuntimePlatform.WindowsPlayer);
+
+            // screen_scale is the only iOS-specific key left, and only when the DPI is known.
+            var expected = new List<string>(desktop.Keys);
+            if (desktop.ContainsKey("screen_dpi")) expected.Add("screen_scale");
+            CollectionAssert.AreEquivalent(expected, ios.Keys);
+
+            foreach (var key in desktop.Keys)
+            {
+                if (key == "platform") continue;
+                Assert.AreEqual(desktop[key], ios[key], $"props[{key}] changed");
+            }
+            Assert.AreEqual("iOS", ios["platform"]);
+        }
+
+        [Test]
+        public void CollectGameLaunchProperties_ScreenScale_AbsentOutsideIOS()
+        {
+            Assert.IsFalse(DeviceCollector.CollectGameLaunchProperties(RuntimePlatform.Android)
+                .ContainsKey("screen_scale"));
+            Assert.IsFalse(DeviceCollector.CollectGameLaunchProperties(RuntimePlatform.WindowsPlayer)
+                .ContainsKey("screen_scale"));
         }
 
         // -----------------------------------------------------------------

@@ -14,7 +14,7 @@ namespace Immutable.Audience.Unity.Mobile
     // Thin wrapper around the iOS AppTrackingTransparency / AdSupport native
     // calls in AudienceMobileBridge.mm. The async request bridges Apple's
     // completion-handler callback into a Task; the synchronous getters mirror
-    // the IDFV / SKAN bridges.
+    // the SKAN bridge.
     //
     // Status codes (matching ATTrackingManagerAuthorizationStatus):
     //   0 = notDetermined, 1 = restricted, 2 = denied, 3 = authorized.
