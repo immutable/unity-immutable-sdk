@@ -54,7 +54,7 @@ What leaves the device depends on three switches. This describes version 0.7.3.
 - **Define:** the `AUDIENCE_MOBILE_ATTRIBUTION` scripting define. Set it in Player Settings, or with the **Enable for iOS** and **Enable for Android** toggles on an `AudienceMobileBuildSettings` asset.
 - **Switch:** `AudienceConfig.EnableMobileAttribution` (default `false`).
 
-Windows, macOS and Linux send none of the device ids below.
+Windows, macOS and Linux send none of the device IDs below.
 
 | Data | None | Anonymous | Full | Also needs |
 | --- | --- | --- | --- | --- |
@@ -69,9 +69,9 @@ Windows, macOS and Linux send none of the device ids below.
 | `tracking_authorization_changed` (iOS), when the ATT status changes | no | yes, without `idfa` | yes, with `idfa` if ATT is authorized | define, switch |
 
 - **Events captured earlier are still sent.** The consent level is recorded when an event is captured. Events queued before `SetConsent(None)` keep that level and are still sent.
-- **`SetConsent(None)`** deletes the anonymous id and the device id.
-- **Anonymous still reads ad ids.** With the define and the switch on, at Anonymous the SDK reads the IDFA (when ATT is authorized), fetches the Android advertising id (and saves it in the SDK's `imtbl_audience` folder under `persistentDataPath`) and fetches the install referrer. It does not send them.
-- **Ad ids arrive one launch after consent is raised.** `game_launch` and the id lookups run once, at `Init`, so raising consent to Full during a run adds no ad ids until the next launch.
+- **`SetConsent(None)`** deletes the anonymous ID and the device ID.
+- **Anonymous still reads ad IDs.** With the define and the switch on, at Anonymous the SDK reads the IDFA (when ATT is authorized), fetches the Android advertising ID (and saves it in the SDK's `imtbl_audience` folder under `persistentDataPath`) and fetches the install referrer. It does not send them.
+- **Ad IDs arrive one launch after consent is raised.** `game_launch` and the ID lookups run once, at `Init`, so raising consent to Full during a run adds no ad IDs until the next launch.
 - **`RequestTrackingAuthorizationAsync`** shows Apple's prompt at any consent level, and whatever the switch. The SDK never calls it itself, and logs a warning when it is called in a state where it will not use the IDFA.
 
 ## Documentation
