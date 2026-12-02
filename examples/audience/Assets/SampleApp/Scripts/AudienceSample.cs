@@ -363,6 +363,7 @@ namespace Immutable.Audience.Samples.SampleApp
             config.Autocapture.Scenes.Enabled  = autocapture.scenes;
             config.Autocapture.FirstLaunch.Enabled = autocapture.firstLaunch;
             config.Autocapture.AppUpdated.Enabled  = autocapture.appUpdated;
+            config.Autocapture.ButtonClicks.Enabled = autocapture.buttonClicks;
             if (form.FlushIntervalMs is int flushMs && flushMs > 0)
             {
                 if (flushMs < 1000)
@@ -386,7 +387,8 @@ namespace Immutable.Audience.Samples.SampleApp
                 ["enableMobileAttribution"]  = config.EnableMobileAttribution,
                 ["autocapture"]              = $"scenes={config.Autocapture.Scenes.Enabled}, " +
                                                $"firstLaunch={config.Autocapture.FirstLaunch.Enabled}, " +
-                                               $"appUpdated={config.Autocapture.AppUpdated.Enabled}",
+                                               $"appUpdated={config.Autocapture.AppUpdated.Enabled}, " +
+                                               $"buttonClicks={config.Autocapture.ButtonClicks.Enabled}",
                 ["flushIntervalSeconds"]     = config.FlushIntervalSeconds,
                 ["flushSize"]                = config.FlushSize,
                 ["shutdownFlushTimeoutMs"]   = config.ShutdownFlushTimeoutMs,

@@ -1,0 +1,16 @@
+{
+    "name": "Immutable.Audience.Unity.UGUI",
+    "rootNamespace": "Immutable.Audience.Unity.UGUI",
+    "references": ["Immutable.Audience.Runtime", "Immutable.Audience.Unity", "UnityEngine.UI"],
+    "includePlatforms": ["Android", "Editor", "iOS", "LinuxStandalone64", "macOSStandalone", "WindowsStandalone64"],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": ["IMMUTABLE_AUDIENCE_UGUI"],
+    "versionDefines": [
+        { "name": "com.unity.ugui", "expression": "0.0.0", "define": "IMMUTABLE_AUDIENCE_UGUI" }
+    ],
+    "noEngineReferences": false
+}

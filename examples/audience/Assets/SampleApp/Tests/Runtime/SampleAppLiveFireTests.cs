@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections;
+using System.Linq;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -745,6 +746,80 @@ namespace Immutable.Audience.Samples.SampleApp.Tests
             var capRows = log.Split(new[] { "Autocapture cap reached" }, StringSplitOptions.None).Length - 1;
             Assert.AreEqual(1, capRows, $"cap reached rows. Entries: {log}");
             AssertNoErrors("scene cap");
+        }
+
+        // Button clicks are off by default, so the test switches the group on.
+        // The click is a real ClickEvent through the panel. A tab button is
+        // used because it changes nothing but the visible panel. The event
+        // carries the button's name and never its label.
+        [UnityTest]
+        public IEnumerator ButtonClicks_AClickIsCapturedByNameAndNeverByLabel()
+        {
+            yield return LoadAndInit(configure: root =>
+                root.Q<Toggle>(SampleAppUi.Setup.AutocaptureButtonClicks).value = true);
+            yield return null;
+
+            var tab = _root!.Q<Button>(SampleAppUi.Tabs.TypedEvents);
+            var labels = tab.Query<Label>().ToList().Select(l => l.text).Append(tab.text)
+                .Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+            tab.ClickLikeAPlayer();
+
+            yield return SampleAppTestHelpers.WaitForCondition(
+                () => SampleAppTestHelpers.DescribeLogEntries(_root).Contains("Autocaptured button_clicked"),
+                5f, "an SDK debug row for the autocaptured button_clicked event");
+            var log = SampleAppTestHelpers.DescribeLogEntries(_root);
+            StringAssert.Contains("element_id=" + SampleAppUi.Tabs.TypedEvents, log);
+            StringAssert.Contains("element_type=button", log);
+            var row = log.Split(new[] { " | " }, StringSplitOptions.None)
+                .First(r => r.Contains("Autocaptured button_clicked"));
+            foreach (var label in labels)
+                StringAssert.DoesNotContain(label, row, "the label text must not be sent");
+        }
+
+        [UnityTest]
+        public IEnumerator ButtonClicks_LeftAtTheirDefault_SendNothing()
+        {
+            yield return LoadAndInit();
+            yield return null;
+            var baseline = ImmutableAudience.QueueSize;
+
+            _root!.Q<Button>(SampleAppUi.Tabs.TypedEvents).ClickLikeAPlayer();
+            yield return null;
+
+            Assert.AreEqual(baseline, ImmutableAudience.QueueSize, "queued events after a click with the group off");
+            StringAssert.DoesNotContain("Autocaptured button_clicked", SampleAppTestHelpers.DescribeLogEntries(_root));
+        }
+
+        // The cap is per session. 120 clicks must queue exactly 50 events and
+        // log the cap once.
+        [UnityTest]
+        public IEnumerator ButtonClicks_StopAtTheSessionCap()
+        {
+            const int cap = 50;
+            const int clicks = 120;
+
+            yield return LoadAndInit(configure: root =>
+            {
+                root.Q<Toggle>(SampleAppUi.Setup.AutocaptureButtonClicks).value = true;
+                root.Q<TextField>(SampleAppUi.Setup.FlushInterval).value = "60000";
+                root.Q<TextField>(SampleAppUi.Setup.FlushSize).value = "10000";
+            });
+            yield return null;
+
+            var baseline = ImmutableAudience.QueueSize;
+            var tab = _root!.Q<Button>(SampleAppUi.Tabs.TypedEvents);
+            for (var i = 0; i < clicks; i++)
+            {
+                tab.ClickLikeAPlayer();
+                yield return null;
+            }
+
+            Assert.AreEqual(cap, ImmutableAudience.QueueSize - baseline,
+                "queued events after 120 button clicks");
+            var log = SampleAppTestHelpers.DescribeLogEntries(_root);
+            var capRows = log.Split(new[] { "Autocapture cap reached" }, StringSplitOptions.None).Length - 1;
+            Assert.AreEqual(1, capRows, $"cap reached rows. Entries: {log}");
+            AssertNoErrors("button cap");
         }
 
         [UnityTest]

@@ -35,6 +35,9 @@ namespace Immutable.Audience.Unity
             SceneManager.sceneUnloaded -= OnSceneUnloaded;
             SceneManager.sceneUnloaded += OnSceneUnloaded;
 
+            ImmutableAudience.ButtonCaptureStart = ButtonClickCapture.Start;
+            ImmutableAudience.ButtonCaptureStop = ButtonClickCapture.Stop;
+
             _persistentDataPath = Application.persistentDataPath;
             ImmutableAudience.DefaultPersistentDataPathProvider = () => Application.persistentDataPath;
 
@@ -94,6 +97,9 @@ namespace Immutable.Audience.Unity
         {
             try { ImmutableAudience.OnSceneLoaded(scene.name, mode == LoadSceneMode.Additive, scene.handle); }
             catch (Exception ex) { Log.Warn(AudienceLogs.SceneHookThrew(ex)); }
+
+            try { ButtonClickCapture.OnSceneLoaded(scene); }
+            catch (Exception ex) { Log.Warn(AudienceLogs.ButtonHookThrew(ex)); }
         }
 
         private static void OnSceneUnloaded(Scene scene)

@@ -151,5 +151,17 @@ namespace Immutable.Audience.Samples.SampleApp.Tests
             var handler = field?.GetValue(clickable) as Delegate;
             handler?.DynamicInvoke();
         }
+
+        // A pointer press and release on a button ends in a ClickEvent sent
+        // through the panel. Click() above skips that path, so it cannot show
+        // what the SDK's button capture sees. Use this to click like a player.
+        internal static void ClickLikeAPlayer(this Button button)
+        {
+            using (var evt = ClickEvent.GetPooled())
+            {
+                evt.target = button;
+                button.SendEvent(evt);
+            }
+        }
     }
 }

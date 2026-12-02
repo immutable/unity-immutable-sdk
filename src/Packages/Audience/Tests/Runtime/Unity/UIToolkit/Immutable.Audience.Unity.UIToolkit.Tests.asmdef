@@ -1,0 +1,21 @@
+{
+    "name": "Immutable.Audience.Unity.UIToolkit.Tests",
+    "rootNamespace": "Immutable.Audience.Tests",
+    "references": [
+        "Immutable.Audience.Runtime",
+        "Immutable.Audience.Unity",
+        "UnityEngine.TestRunner",
+        "UnityEditor.TestRunner"
+    ],
+    "includePlatforms": ["Editor", "LinuxStandalone64", "macOSStandalone", "WindowsStandalone64"],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": ["nunit.framework.dll"],
+    "autoReferenced": false,
+    "defineConstraints": ["UNITY_INCLUDE_TESTS", "IMMUTABLE_AUDIENCE_UITK"],
+    "versionDefines": [
+        { "name": "com.unity.modules.uielements", "expression": "0.0.0", "define": "IMMUTABLE_AUDIENCE_UITK" }
+    ],
+    "noEngineReferences": false
+}

@@ -10,6 +10,7 @@ namespace Immutable.Audience
         Scenes,
         FirstLaunch,
         AppUpdated,
+        ButtonClicks,
     }
 
     internal static class AutocaptureGroups
@@ -18,6 +19,9 @@ namespace Immutable.Audience
         internal const string SceneUnloaded = "scene_unloaded";
         internal const string FirstLaunch = "first_launch";
         internal const string AppUpdated = "app_updated";
+        internal const string ButtonClicked = "button_clicked";
+        // The element_type of every button_clicked, whichever UI system it came from.
+        internal const string ButtonElementType = "button";
 
         // Names a group sends on its own. Track warns when a game sends one, so
         // a new group needs its names here, and the capture call sites use these
@@ -27,6 +31,7 @@ namespace Immutable.Audience
             AutocaptureGroup.Scenes => new[] { SceneLoaded, SceneUnloaded },
             AutocaptureGroup.FirstLaunch => new[] { FirstLaunch },
             AutocaptureGroup.AppUpdated => new[] { AppUpdated },
+            AutocaptureGroup.ButtonClicks => new[] { ButtonClicked },
             _ => throw new ArgumentOutOfRangeException(nameof(group), group, "Unhandled AutocaptureGroup"),
         };
 
@@ -49,6 +54,7 @@ namespace Immutable.Audience
             AutocaptureGroup.Scenes => ConsentLevel.Anonymous,
             AutocaptureGroup.FirstLaunch => ConsentLevel.Anonymous,
             AutocaptureGroup.AppUpdated => ConsentLevel.Anonymous,
+            AutocaptureGroup.ButtonClicks => ConsentLevel.Anonymous,
             _ => throw new ArgumentOutOfRangeException(nameof(group), group, "Unhandled AutocaptureGroup"),
         };
     }
@@ -100,8 +106,12 @@ namespace Immutable.Audience
                 [AutocaptureGroup.Scenes] = Snapshot(config.Scenes),
                 [AutocaptureGroup.FirstLaunch] = Snapshot(config.FirstLaunch),
                 [AutocaptureGroup.AppUpdated] = Snapshot(config.AppUpdated),
+                [AutocaptureGroup.ButtonClicks] = Snapshot(config.ButtonClicks),
             };
         }
+
+        internal bool IsEnabled(AutocaptureGroup group) =>
+            _settings.TryGetValue(group, out var settings) && settings.enabled;
 
         /// <summary>
         /// Attempts to capture one event for <paramref name="group"/>.

@@ -90,6 +90,12 @@ namespace Immutable.Audience
         // with Full consent. Set by the Unity layer on iOS; null elsewhere.
         internal static volatile Func<string?>? MobileIDFAProvider;
 
+        // Start and stop the Unity button hooks. Set by the Unity layer, which
+        // marshals to the main thread; null in pure-C# environments. Start runs
+        // at Init only when the ButtonClicks group is on.
+        internal static volatile Action? ButtonCaptureStart;
+        internal static volatile Action? ButtonCaptureStop;
+
         // Active session. Created at Init (or on upgrade from None) and disposed
         // on Shutdown or SetConsent(None). Volatile so OnPause/OnResume see
         // assignments from SetConsent without taking _initLock.
@@ -329,6 +335,8 @@ namespace Immutable.Audience
             // at Anonymous so a later consent upgrade can fire the event.
             if (!string.IsNullOrEmpty(installReferrer) && consentAtInit.CanIdentify())
                 FireInstallReferrerReceivedOnce(config, installReferrer!);
+
+            StartButtonCapture();
         }
 
         // Pause/Resume hooks for the Unity lifecycle bridge.
@@ -378,6 +386,40 @@ namespace Immutable.Audience
                 ["scene_name"] = name,
                 ["load_mode"] = "additive",
             });
+        }
+
+        // True while the SDK is running with the group's switch on. The Unity
+        // hooks check it so a switched-off group costs nothing.
+        internal static bool IsAutocaptureEnabled(AutocaptureGroup group) =>
+            _initialized && _autocapture?.IsEnabled(group) == true;
+
+        // Button hook for the Unity layer. A click with no name says nothing
+        // about which button it was, so it is skipped and does not spend the cap.
+        internal static void OnButtonClicked(string? elementId, string elementType)
+        {
+            if (!_initialized || string.IsNullOrEmpty(elementId)) return;
+
+            TrackAutocapture(AutocaptureGroup.ButtonClicks, AutocaptureGroups.ButtonClicked, new Dictionary<string, object>
+            {
+                ["element_id"] = elementId!,
+                ["element_type"] = elementType,
+            });
+        }
+
+        private static void StartButtonCapture()
+        {
+            var start = ButtonCaptureStart;
+            if (start == null || !IsAutocaptureEnabled(AutocaptureGroup.ButtonClicks)) return;
+            try { start(); }
+            catch (Exception ex) { Log.Warn(AudienceLogs.ButtonHookThrew(ex)); }
+        }
+
+        private static void StopButtonCapture()
+        {
+            var stop = ButtonCaptureStop;
+            if (stop == null) return;
+            try { stop(); }
+            catch (Exception ex) { Log.Warn(AudienceLogs.ButtonHookThrew(ex)); }
         }
 
         // Applies the group's switch, consent minimum, sampling and cap, then
@@ -1067,6 +1109,8 @@ namespace Immutable.Audience
             }
 
             // Phase 2 outside _initLock: end session, drain timers, flush, dispose.
+
+            StopButtonCapture();
 
             // End session first so session_end hits the queue before the final flush.
             session?.Dispose();

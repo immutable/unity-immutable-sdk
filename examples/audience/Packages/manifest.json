@@ -2,6 +2,7 @@
   "dependencies": {
     "com.immutable.audience": "file:../../../src/Packages/Audience",
     "com.unity.test-framework": "1.4.5",
+    "com.unity.ugui": "1.0.0",
     "com.unity.modules.androidjni": "1.0.0",
     "com.unity.modules.audio": "1.0.0",
     "com.unity.modules.imgui": "1.0.0",

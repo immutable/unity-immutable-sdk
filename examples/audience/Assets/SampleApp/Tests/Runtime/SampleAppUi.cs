@@ -44,6 +44,7 @@ namespace Immutable.Audience.Samples.SampleApp.Tests
             internal const string TestMode = "test-mode";
             internal const string FlushInterval = "flush-interval";
             internal const string FlushSize = "flush-size";
+            internal const string AutocaptureButtonClicks = "autocapture-button-clicks";
         }
 
         internal static class Buttons
