@@ -156,6 +156,59 @@ namespace Immutable.Audience.Tests
             Assert.AreEqual(1, warned);
         }
 
+        [TestCase("game_launch")]
+        [TestCase("session_start")]
+        [TestCase("session_end")]
+        [TestCase("session_heartbeat")]
+        [TestCase("tracking_authorization_changed")]
+        [TestCase("install_referrer_received")]
+        public void TryNoteBuiltInClash_EachBuiltInName_WarnsOnceWhateverTheGroupSwitches(string eventName)
+        {
+            var config = new AutocaptureConfig();
+            config.Scenes.Enabled = false;
+            config.FirstLaunch.Enabled = false;
+            config.AppUpdated.Enabled = false;
+            var limiter = new AutocaptureLimiter(config);
+
+            Assert.IsTrue(limiter.TryNoteBuiltInClash(eventName, ConsentLevel.Anonymous));
+            Assert.IsFalse(limiter.TryNoteBuiltInClash(eventName, ConsentLevel.Anonymous));
+        }
+
+        [TestCase("level_complete")]
+        [TestCase("scene_loaded")]
+        [TestCase("Game_Launch")]
+        [TestCase("")]
+        public void TryNoteBuiltInClash_AnyOtherName_NeverWarns(string eventName)
+        {
+            var limiter = new AutocaptureLimiter(new AutocaptureConfig());
+
+            Assert.IsFalse(limiter.TryNoteBuiltInClash(eventName, ConsentLevel.Full));
+        }
+
+        [Test]
+        public void TryNoteBuiltInClash_ConsentNone_DoesNotWarnOrUseUpTheWarning()
+        {
+            var limiter = new AutocaptureLimiter(new AutocaptureConfig());
+
+            Assert.IsFalse(limiter.TryNoteBuiltInClash("game_launch", ConsentLevel.None));
+            Assert.IsTrue(limiter.TryNoteBuiltInClash("game_launch", ConsentLevel.Anonymous));
+        }
+
+        [Test]
+        public void TryNoteBuiltInClash_ConcurrentCallers_WarnExactlyOnce()
+        {
+            var limiter = new AutocaptureLimiter(new AutocaptureConfig());
+            var warned = 0;
+
+            Parallel.For(0, 400, i =>
+            {
+                if (limiter.TryNoteBuiltInClash("session_start", ConsentLevel.Anonymous))
+                    Interlocked.Increment(ref warned);
+            });
+
+            Assert.AreEqual(1, warned);
+        }
+
         [Test]
         public void EventNames_EveryGroupHasNamesNoNameIsShared_AndTheGroupHasAConfigSwitch()
         {

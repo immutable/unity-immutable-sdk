@@ -53,6 +53,29 @@ namespace Immutable.Audience
         };
     }
 
+    // Events the SDK always sends, with no switch. Track warns when a game sends
+    // one. A new built-in event needs its name in All, and its send site uses
+    // the constant so the two cannot drift.
+    internal static class BuiltInEvents
+    {
+        internal const string GameLaunch = "game_launch";
+        internal const string SessionStart = "session_start";
+        internal const string SessionEnd = "session_end";
+        internal const string SessionHeartbeat = "session_heartbeat";
+        internal const string TrackingAuthorizationChanged = "tracking_authorization_changed";
+        internal const string InstallReferrerReceived = "install_referrer_received";
+
+        internal static readonly string[] All =
+        {
+            GameLaunch,
+            SessionStart,
+            SessionEnd,
+            SessionHeartbeat,
+            TrackingAuthorizationChanged,
+            InstallReferrerReceived,
+        };
+    }
+
     /// <summary>
     /// Decides whether an automatic event may be captured: group switch,
     /// minimum consent, session sampling, then a per-session cap.
@@ -138,6 +161,18 @@ namespace Immutable.Audience
             if (!_settings.TryGetValue(group, out var settings) || !settings.enabled) return false;
             if (consent < AutocaptureGroups.MinimumConsent(group)) return false;
 
+            lock (_lock) return _clashWarned.Add(eventName);
+        }
+
+        /// <summary>
+        /// True the first time a game's own event uses a name the SDK always
+        /// sends itself, once consent allows tracking. Shares the once per name
+        /// memory of <see cref="TryNoteNameClash"/>.
+        /// </summary>
+        internal bool TryNoteBuiltInClash(string eventName, ConsentLevel consent)
+        {
+            if (Array.IndexOf(BuiltInEvents.All, eventName) < 0) return false;
+            if (!consent.CanTrack()) return false;
             lock (_lock) return _clashWarned.Add(eventName);
         }
 

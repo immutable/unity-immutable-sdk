@@ -215,6 +215,10 @@ namespace Immutable.Audience
             "so it will arrive twice. Remove this call, or set " +
             $"AudienceConfig.Autocapture.{group}.Enabled = false to stop the automatic one.";
 
+        internal static string TrackBuiltInNameClash(string eventName) =>
+            $"Track(\"{eventName}\") uses an event name the SDK always sends itself, " +
+            "and it cannot be switched off, so it will arrive twice. Use a different event name.";
+
         internal static string SceneHookThrew(Exception ex) =>
             $"Scene hook threw {ex.GetType().Name}: {ex.Message}. The scene event was skipped.";
 

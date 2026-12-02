@@ -456,6 +456,13 @@ namespace Immutable.Audience
         /// <c>resource</c>, and <c>milestone_reached</c>, prefer the typed
         /// overload.
         /// </summary>
+        /// <remarks>
+        /// A name the SDK also sends itself (<c>game_launch</c>, <c>session_start</c>,
+        /// <c>session_end</c>, <c>session_heartbeat</c>,
+        /// <c>tracking_authorization_changed</c>, <c>install_referrer_received</c>,
+        /// or an enabled autocapture group's events) logs one warning per name and is
+        /// still sent, so both versions arrive.
+        /// </remarks>
         /// <param name="eventName">The wire-format event name. Must not be empty (throws otherwise).</param>
         /// <param name="properties">Optional event properties.</param>
         /// <exception cref="ArgumentException">
@@ -481,13 +488,33 @@ namespace Immutable.Audience
             EnqueueTrackedEvent(eventName, SnapshotCallerDict(properties), _session?.SessionId, state, config);
         }
 
-        // Only a game's own Track calls come through here: the automatic path
-        // and the session events enqueue directly. The event is still sent.
+        // Only a game's own Track calls come through here. The SDK's own events
+        // (TrackAutocapture, TrackSdkEvent, TrackFromSession) enqueue directly, so
+        // they never warn. The event is still sent.
         private static void WarnIfNameClashes(string eventName, ConsentLevel level)
         {
             var limiter = _autocapture;
-            if (limiter != null && limiter.TryNoteNameClash(eventName, level, out var group))
+            if (limiter == null) return;
+
+            if (limiter.TryNoteNameClash(eventName, level, out var group))
                 Log.Warn(AudienceLogs.TrackNameClash(eventName, group));
+            else if (limiter.TryNoteBuiltInClash(eventName, level))
+                Log.Warn(AudienceLogs.TrackBuiltInNameClash(eventName));
+        }
+
+        // Track(string) without the name clash warning, for events the SDK
+        // sends itself under a built-in name.
+        private static void TrackSdkEvent(string eventName, Dictionary<string, object>? properties)
+        {
+            if (!_initialized) return;
+
+            var state = _state;
+            if (!state.Level.CanTrack()) return;
+
+            var config = _config;
+            if (config == null) return;
+
+            EnqueueTrackedEvent(eventName, SnapshotCallerDict(properties), _session?.SessionId, state, config);
         }
 
         // See ReservedEvents. Unrecognised event names are never checked here.
@@ -504,7 +531,7 @@ namespace Immutable.Audience
                 throw new ArgumentException(AudienceLogs.TrackStringMissingRequiredProps(eventName, missing), nameof(properties));
         }
 
-        // Shared tail for both Track overloads and TrackFromSession.
+        // Shared tail for both Track overloads, TrackSdkEvent and TrackFromSession.
         private static void EnqueueTrackedEvent(
             string eventName,
             Dictionary<string, object>? properties,
@@ -1522,7 +1549,7 @@ namespace Immutable.Audience
                 }
             }
 
-            Track("game_launch", properties.Count > 0 ? properties : null);
+            TrackSdkEvent(BuiltInEvents.GameLaunch, properties.Count > 0 ? properties : null);
         }
 
         // Marks the first launch of an install and the first launch on a new
@@ -1585,7 +1612,7 @@ namespace Immutable.Audience
             var sentFile = AudiencePaths.InstallReferrerSentFile(config.PersistentDataPath!);
             if (File.Exists(sentFile)) return;
 
-            Track("install_referrer_received", new Dictionary<string, object>
+            TrackSdkEvent(BuiltInEvents.InstallReferrerReceived, new Dictionary<string, object>
             {
                 ["install_referrer"] = installReferrer,
             });
@@ -1677,7 +1704,7 @@ namespace Immutable.Audience
                 catch (Exception ex) { Log.Warn(AudienceLogs.ATTIDFAProviderThrew(ex)); }
             }
 
-            Track("tracking_authorization_changed", props);
+            TrackSdkEvent(BuiltInEvents.TrackingAuthorizationChanged, props);
         }
     }
 }

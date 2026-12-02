@@ -96,7 +96,7 @@ namespace Immutable.Audience
                 _heartbeatTimer = new Timer(_ => OnHeartbeat(), null, _heartbeatIntervalMs, _heartbeatIntervalMs);
             }
 
-            SafeTrack("session_start", new Dictionary<string, object>
+            SafeTrack(BuiltInEvents.SessionStart, new Dictionary<string, object>
             {
                 ["session_id"] = sessionId
             }, sessionId);
@@ -184,7 +184,7 @@ namespace Immutable.Audience
 
             // duration is engagement-aware (excludes pause). Web SDK emits
             // wall-clock; dashboards should not assume parity.
-            SafeTrack("session_end", new Dictionary<string, object>
+            SafeTrack(BuiltInEvents.SessionEnd, new Dictionary<string, object>
             {
                 ["session_id"] = sessionId,
                 ["duration_sec"] = duration
@@ -216,7 +216,7 @@ namespace Immutable.Audience
             // sessionId is the captured local, not the live SessionId property
             // (already null here via ResetSessionStateLocked): the envelope must
             // carry the ending session's id, not the post-reset null.
-            SafeTrack("session_end", new Dictionary<string, object>
+            SafeTrack(BuiltInEvents.SessionEnd, new Dictionary<string, object>
             {
                 ["session_id"] = sessionId,
                 ["duration_sec"] = duration
@@ -264,7 +264,7 @@ namespace Immutable.Audience
                 ["duration_sec"] = duration
             };
 
-            SafeTrack("session_heartbeat", properties, sessionId);
+            SafeTrack(BuiltInEvents.SessionHeartbeat, properties, sessionId);
         }
 
         // Stops exceptions from the track callback from reaching upstream.
