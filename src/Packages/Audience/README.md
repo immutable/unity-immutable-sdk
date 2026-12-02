@@ -42,6 +42,10 @@ public static class Analytics
 
 Press Play; `ImmutableAudience.Initialized` returns `true` and `AnonymousId` becomes a non-null GUID. The SDK warns to the Unity Console with prefix `[ImmutableAudience]` only on errors.
 
+## Withdrawing consent
+
+`SetConsent(ConsentLevel.None)` deletes the anonymous id, the device id, and the cached Android advertising id, install referrer and iOS ATT status. `Init` repeats the cleanup when the saved consent level is None, which also removes leftovers from older versions. Moving between Anonymous and Full deletes nothing, and events already queued are not deleted.
+
 ## Install wizard
 
 The wizard opens by itself the first time a project loads the package without an `ImmutableAudience.Init` call in its scripts, once per user. To open it any time, use **Tools > Immutable > Audience > Install Wizard**. It checks your publishable key, sends one test message to the server, and gives you the `ImmutableAudience.Init` code for your consent level, either to copy or as a ready-made setup script. It also looks through your scripts and your own packages for an Init call and a leftover `TestMode`. It only reads your project. The one exception is **Create script for me**, which saves `Assets/AudienceSetup.cs` when you click it.

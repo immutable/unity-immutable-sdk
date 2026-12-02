@@ -238,6 +238,10 @@ namespace Immutable.Audience
             $"Identity file read/write failed. {ex.GetType().Name}: {ex.Message}. " +
             "Continuing with in-memory ids for this session; any values generated just now will not persist across restarts.";
 
+        internal static string CachedAdIdDeleteFailed(string fileName, Exception ex) =>
+            $"Failed to delete the cached {fileName} file: {ex.GetType().Name}: {ex.Message}. " +
+            "It is deleted again at the next Init while consent is None.";
+
         // ---- Install-time device/context collection ----
 
         internal static string LaunchPropertiesCollectionFailed(Exception ex) =>

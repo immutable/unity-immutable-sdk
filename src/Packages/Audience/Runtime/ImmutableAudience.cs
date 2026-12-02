@@ -244,6 +244,7 @@ namespace Immutable.Audience
                 config.DistributionPlatform = config.DistributionPlatform.ToLowerInvariant();
 
             ConsentLevel consentAtInit;
+            ConsentLevel? persistedConsent;
             Session? sessionToStart;
             bool hadPriorState;
             lock (_initLock)
@@ -260,7 +261,8 @@ namespace Immutable.Audience
                 hadPriorState = AppVersionTracker.HadPriorState(config.PersistentDataPath!);
                 Log.Enabled = config.Debug;
                 // Persisted consent overrides the config default (prior downgrade survives restart).
-                var initialLevel = ConsentStore.Load(config.PersistentDataPath) ?? config.Consent;
+                persistedConsent = ConsentStore.Load(config.PersistentDataPath);
+                var initialLevel = persistedConsent ?? config.Consent;
                 _state = new ConsentState(initialLevel, null, null);
                 if (initialLevel < AutocaptureGroups.MinimumConsent(AutocaptureGroup.Scenes)) _scenes.Reset();
 
@@ -292,6 +294,11 @@ namespace Immutable.Audience
                 // session_start and no post-revocation leak.
                 sessionToStart = _session;
             }
+
+            // Only the persisted level: config.Consent is often None until the
+            // game's consent screen has loaded, and that is not a withdrawal.
+            if (persistedConsent == ConsentLevel.None)
+                CachedAdIds.Delete(config.PersistentDataPath!);
 
             // session_start fires before game_launch so the wire stream
             // shows the new sessionId ahead of the launch event.
@@ -862,6 +869,7 @@ namespace Immutable.Audience
                 // captured, but previously-recorded events are not purged.
                 oldSession?.Dispose();
                 Identity.Reset(config.PersistentDataPath!);
+                CachedAdIds.Delete(config.PersistentDataPath!);
             }
 
             newSession?.Start();
