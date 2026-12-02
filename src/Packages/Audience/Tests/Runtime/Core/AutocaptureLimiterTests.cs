@@ -87,6 +87,94 @@ namespace Immutable.Audience.Tests
             Assert.AreEqual(expected, AutocaptureGroups.MinimumConsent(group));
         }
 
+        [TestCase("scene_loaded", AutocaptureGroup.Scenes)]
+        [TestCase("scene_unloaded", AutocaptureGroup.Scenes)]
+        [TestCase("first_launch", AutocaptureGroup.FirstLaunch)]
+        [TestCase("app_updated", AutocaptureGroup.AppUpdated)]
+        public void TryNoteNameClash_GroupOn_NamesTheGroupOncePerName(string eventName, AutocaptureGroup expected)
+        {
+            var limiter = new AutocaptureLimiter(new AutocaptureConfig());
+
+            Assert.IsTrue(limiter.TryNoteNameClash(eventName, ConsentLevel.Anonymous, out var group));
+            Assert.AreEqual(expected, group);
+            Assert.IsFalse(limiter.TryNoteNameClash(eventName, ConsentLevel.Anonymous, out _));
+        }
+
+        [Test]
+        public void TryNoteNameClash_TwoNamesInOneGroup_WarnSeparately()
+        {
+            var limiter = new AutocaptureLimiter(new AutocaptureConfig());
+
+            Assert.IsTrue(limiter.TryNoteNameClash("scene_loaded", ConsentLevel.Anonymous, out _));
+            Assert.IsTrue(limiter.TryNoteNameClash("scene_unloaded", ConsentLevel.Anonymous, out _));
+        }
+
+        [Test]
+        public void TryNoteNameClash_GroupOff_NeverWarnsAndOtherGroupsStillDo()
+        {
+            var config = new AutocaptureConfig();
+            config.FirstLaunch.Enabled = false;
+            var limiter = new AutocaptureLimiter(config);
+
+            Assert.IsFalse(limiter.TryNoteNameClash("first_launch", ConsentLevel.Full, out _));
+            Assert.IsTrue(limiter.TryNoteNameClash("app_updated", ConsentLevel.Full, out _));
+        }
+
+        [TestCase("level_complete")]
+        [TestCase("game_launch")]
+        [TestCase("session_start")]
+        [TestCase("Scene_Loaded")]
+        [TestCase("")]
+        public void TryNoteNameClash_AnyOtherName_NeverWarns(string eventName)
+        {
+            var limiter = new AutocaptureLimiter(new AutocaptureConfig());
+
+            Assert.IsFalse(limiter.TryNoteNameClash(eventName, ConsentLevel.Full, out _));
+        }
+
+        [Test]
+        public void TryNoteNameClash_BelowMinimumConsent_DoesNotWarnOrUseUpTheWarning()
+        {
+            var limiter = new AutocaptureLimiter(new AutocaptureConfig());
+
+            Assert.IsFalse(limiter.TryNoteNameClash("first_launch", ConsentLevel.None, out _));
+            Assert.IsTrue(limiter.TryNoteNameClash("first_launch", ConsentLevel.Anonymous, out _));
+        }
+
+        [Test]
+        public void TryNoteNameClash_ConcurrentCallers_WarnExactlyOnce()
+        {
+            var limiter = new AutocaptureLimiter(new AutocaptureConfig());
+            var warned = 0;
+
+            Parallel.For(0, 400, i =>
+            {
+                if (limiter.TryNoteNameClash("scene_loaded", ConsentLevel.Anonymous, out var ignored))
+                    Interlocked.Increment(ref warned);
+            });
+
+            Assert.AreEqual(1, warned);
+        }
+
+        [Test]
+        public void EventNames_EveryGroupHasNamesNoNameIsShared_AndTheGroupHasAConfigSwitch()
+        {
+            var seen = new System.Collections.Generic.HashSet<string>();
+            foreach (AutocaptureGroup group in Enum.GetValues(typeof(AutocaptureGroup)))
+            {
+                var names = AutocaptureGroups.EventNames(group);
+                Assert.IsNotEmpty(names, group.ToString());
+                foreach (var name in names)
+                {
+                    Assert.IsTrue(seen.Add(name), $"{name} is claimed by two groups");
+                    Assert.IsTrue(AutocaptureGroups.TryFindGroup(name, out var found), name);
+                    Assert.AreEqual(group, found, name);
+                }
+                // The warning tells studios to set AudienceConfig.Autocapture.<group>.Enabled.
+                Assert.IsNotNull(typeof(AutocaptureConfig).GetProperty(group.ToString()), group.ToString());
+            }
+        }
+
         [Test]
         public void TryAdmit_GroupsDoNotShareACap()
         {

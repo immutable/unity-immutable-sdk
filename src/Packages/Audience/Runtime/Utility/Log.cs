@@ -210,6 +210,11 @@ namespace Immutable.Audience
         internal static string AutocaptureCapReached(string eventName) =>
             $"Autocapture cap reached for {eventName}. Later events this session are dropped.";
 
+        internal static string TrackNameClash(string eventName, AutocaptureGroup group) =>
+            $"Track(\"{eventName}\") sends an event the SDK already captures automatically, " +
+            "so it will arrive twice. Remove this call, or set " +
+            $"AudienceConfig.Autocapture.{group}.Enabled = false to stop the automatic one.";
+
         internal static string SceneHookThrew(Exception ex) =>
             $"Scene hook threw {ex.GetType().Name}: {ex.Message}. The scene event was skipped.";
 

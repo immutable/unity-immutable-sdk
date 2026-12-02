@@ -14,6 +14,34 @@ namespace Immutable.Audience
 
     internal static class AutocaptureGroups
     {
+        internal const string SceneLoaded = "scene_loaded";
+        internal const string SceneUnloaded = "scene_unloaded";
+        internal const string FirstLaunch = "first_launch";
+        internal const string AppUpdated = "app_updated";
+
+        // Names a group sends on its own. Track warns when a game sends one, so
+        // a new group needs its names here, and the capture call sites use these
+        // constants so the two cannot drift.
+        internal static string[] EventNames(AutocaptureGroup group) => group switch
+        {
+            AutocaptureGroup.Scenes => new[] { SceneLoaded, SceneUnloaded },
+            AutocaptureGroup.FirstLaunch => new[] { FirstLaunch },
+            AutocaptureGroup.AppUpdated => new[] { AppUpdated },
+            _ => throw new ArgumentOutOfRangeException(nameof(group), group, "Unhandled AutocaptureGroup"),
+        };
+
+        internal static bool TryFindGroup(string eventName, out AutocaptureGroup group)
+        {
+            foreach (AutocaptureGroup candidate in Enum.GetValues(typeof(AutocaptureGroup)))
+            {
+                if (Array.IndexOf(EventNames(candidate), eventName) < 0) continue;
+                group = candidate;
+                return true;
+            }
+            group = default;
+            return false;
+        }
+
         // Lowest consent a group may capture at. A group that carries free text
         // must need Full. Never None, which would capture with no consent.
         internal static ConsentLevel MinimumConsent(AutocaptureGroup group) => group switch
@@ -39,6 +67,7 @@ namespace Immutable.Audience
         private readonly Dictionary<AutocaptureGroup, (bool enabled, int max, double rate)> _settings;
         private readonly Dictionary<AutocaptureGroup, SessionState> _sessions =
             new Dictionary<AutocaptureGroup, SessionState>();
+        private readonly HashSet<string> _clashWarned = new HashSet<string>();
         private readonly object _lock = new object();
 
         internal AutocaptureLimiter(AutocaptureConfig config)
@@ -96,6 +125,20 @@ namespace Immutable.Audience
                 session.Count++;
                 return (true, false);
             }
+        }
+
+        /// <summary>
+        /// True the first time a game's own event uses a name that an enabled
+        /// group also captures at this consent level, so both versions would
+        /// arrive. Once per name for the life of the limiter, which is one Init.
+        /// </summary>
+        internal bool TryNoteNameClash(string eventName, ConsentLevel consent, out AutocaptureGroup group)
+        {
+            if (!AutocaptureGroups.TryFindGroup(eventName, out group)) return false;
+            if (!_settings.TryGetValue(group, out var settings) || !settings.enabled) return false;
+            if (consent < AutocaptureGroups.MinimumConsent(group)) return false;
+
+            lock (_lock) return _clashWarned.Add(eventName);
         }
 
         private static (bool enabled, int max, double rate) Snapshot(AutocaptureGroupConfig group) => (
