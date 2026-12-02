@@ -57,7 +57,10 @@ namespace Immutable.Audience.Unity.Mobile
 
         // Cache: line 1 = gaid (empty on opt-out), line 2 = "1"|"0" for limit flag.
         // File missing = no fetch yet.
-        internal static void WriteCacheEntry(string persistentDataPath, string gaidOrEmpty, bool limitAdTracking)
+        internal static void WriteCacheEntry(string persistentDataPath, string gaidOrEmpty, bool limitAdTracking) =>
+            CachedAdIds.WriteIfConsented(persistentDataPath, () => WriteCacheFile(persistentDataPath, gaidOrEmpty, limitAdTracking));
+
+        private static void WriteCacheFile(string persistentDataPath, string gaidOrEmpty, bool limitAdTracking)
         {
             try
             {

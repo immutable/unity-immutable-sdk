@@ -44,7 +44,7 @@ Press Play; `ImmutableAudience.Initialized` returns `true` and `AnonymousId` bec
 
 ## Withdrawing consent
 
-`SetConsent(ConsentLevel.None)` deletes the anonymous id, the device id, and the cached Android advertising id, install referrer and iOS ATT status. `Init` repeats the cleanup when the saved consent level is None, which also removes leftovers from older versions. Moving between Anonymous and Full deletes nothing, and events already queued are not deleted.
+`SetConsent(ConsentLevel.None)` deletes the anonymous ID, the device ID, and the cached Android advertising ID, install referrer and iOS ATT status. A fetch still running at that moment writes nothing. `Init` repeats the cleanup when the saved consent level is None, which also removes leftovers from older versions. Moving between Anonymous and Full deletes nothing, and events already queued are not deleted.
 
 ## Install wizard
 

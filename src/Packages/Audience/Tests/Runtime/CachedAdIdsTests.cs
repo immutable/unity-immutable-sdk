@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Concurrent;
 using System.IO;
 using System.Linq;
@@ -141,6 +142,48 @@ namespace Immutable.Audience.Tests
             ImmutableAudience.Init(MakeConfig(ConsentLevel.None));
 
             AssertExist(CachedFiles, "when only the config says None");
+        }
+
+        [TestCase(null, true)]
+        [TestCase(ConsentLevel.Anonymous, true)]
+        [TestCase(ConsentLevel.Full, true)]
+        [TestCase(ConsentLevel.None, false)]
+        public void WriteIfConsented_SkipsTheWrite_OnlyWhenTheSavedConsentIsNone(ConsentLevel? saved, bool expectWrite)
+        {
+            if (saved.HasValue) ConsentStore.Save(_testDir, saved.Value);
+            var wrote = false;
+
+            CachedAdIds.WriteIfConsented(_testDir, () => wrote = true);
+
+            Assert.AreEqual(expectWrite, wrote);
+        }
+
+        // A fetch that started before the withdrawal and finishes after it must not leave its file behind.
+        [Test]
+        public void SetConsent_None_WaitsForAWriteInProgress_ThenDeletesItsFile()
+        {
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Full));
+            Directory.CreateDirectory(AudiencePaths.AudienceDir(_testDir));
+            var gaid = AudiencePaths.GAIDFile(_testDir);
+            using var writing = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+
+            var write = Task.Run(() => CachedAdIds.WriteIfConsented(_testDir, () =>
+            {
+                writing.Set();
+                release.Wait(TimeSpan.FromSeconds(5));
+                File.WriteAllText(gaid, "late-gaid");
+            }));
+            Assert.IsTrue(writing.Wait(TimeSpan.FromSeconds(5)));
+
+            var withdraw = Task.Run(() => ImmutableAudience.SetConsent(ConsentLevel.None));
+            // The level is saved just before the delete that has to wait for the write.
+            SpinWait.SpinUntil(() => ConsentStore.Load(_testDir) == ConsentLevel.None, TimeSpan.FromSeconds(5));
+            Thread.Sleep(100);
+            release.Set();
+
+            Assert.IsTrue(Task.WaitAll(new[] { write, withdraw }, TimeSpan.FromSeconds(5)));
+            Assert.IsFalse(File.Exists(gaid));
         }
 
         [Test]
