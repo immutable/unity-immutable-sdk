@@ -11,7 +11,9 @@ namespace Immutable.Audience
     /// Nothing is captured below it. Read once at <see cref="ImmutableAudience.Init"/>.
     /// The event names are fixed. A game that already sends an event with one of
     /// these names through <c>Track</c> should remove its own call or switch the
-    /// group off, or both versions will arrive.
+    /// group off, or both versions will arrive. While the group is on, the SDK
+    /// logs one warning per name when it sees such a call. The game's event is
+    /// still sent.
     /// </remarks>
     public class AutocaptureConfig
     {

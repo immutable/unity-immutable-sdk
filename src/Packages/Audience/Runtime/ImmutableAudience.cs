@@ -364,7 +364,7 @@ namespace Immutable.Audience
             };
             if (previous != null) properties["previous_scene_name"] = previous;
 
-            if (TrackAutocapture(AutocaptureGroup.Scenes, "scene_loaded", properties) && additive)
+            if (TrackAutocapture(AutocaptureGroup.Scenes, AutocaptureGroups.SceneLoaded, properties) && additive)
                 _scenes.TrackAdditive(handle, name);
         }
 
@@ -373,7 +373,7 @@ namespace Immutable.Audience
         {
             if (!_scenes.TryRecordUnload(handle, out var name)) return;
 
-            TrackAutocapture(AutocaptureGroup.Scenes, "scene_unloaded", new Dictionary<string, object>
+            TrackAutocapture(AutocaptureGroup.Scenes, AutocaptureGroups.SceneUnloaded, new Dictionary<string, object>
             {
                 ["scene_name"] = name,
                 ["load_mode"] = "additive",
@@ -445,6 +445,8 @@ namespace Immutable.Audience
             if (string.IsNullOrEmpty(eventName))
                 throw new ArgumentException(AudienceLogs.TrackIEventEmptyName(evt.GetType().Name), nameof(evt));
 
+            WarnIfNameClashes(eventName, state.Level);
+
             // ToProperties returns a fresh dict per call, so no snapshot needed.
             EnqueueTrackedEvent(eventName, properties, _session?.SessionId, state, config);
         }
@@ -474,7 +476,18 @@ namespace Immutable.Audience
             var config = _config;
             if (config == null) return;
 
+            WarnIfNameClashes(eventName, state.Level);
+
             EnqueueTrackedEvent(eventName, SnapshotCallerDict(properties), _session?.SessionId, state, config);
+        }
+
+        // Only a game's own Track calls come through here: the automatic path
+        // and the session events enqueue directly. The event is still sent.
+        private static void WarnIfNameClashes(string eventName, ConsentLevel level)
+        {
+            var limiter = _autocapture;
+            if (limiter != null && limiter.TryNoteNameClash(eventName, level, out var group))
+                Log.Warn(AudienceLogs.TrackNameClash(eventName, group));
         }
 
         // See ReservedEvents. Unrecognised event names are never checked here.
@@ -1537,9 +1550,9 @@ namespace Immutable.Audience
             var (kind, previousVersion) = AppVersionTracker.Observe(config.PersistentDataPath!, version, hadPriorState);
 
             if (kind == AppLaunchKind.FirstLaunch)
-                TrackAutocaptureOrHold(AutocaptureGroup.FirstLaunch, "first_launch", null);
+                TrackAutocaptureOrHold(AutocaptureGroup.FirstLaunch, AutocaptureGroups.FirstLaunch, null);
             else if (kind == AppLaunchKind.Updated)
-                TrackAutocaptureOrHold(AutocaptureGroup.AppUpdated, "app_updated", new Dictionary<string, object>
+                TrackAutocaptureOrHold(AutocaptureGroup.AppUpdated, AutocaptureGroups.AppUpdated, new Dictionary<string, object>
                 {
                     ["previous_version"] = previousVersion!,
                     [Constants.LaunchVersionKey] = version!,
