@@ -50,6 +50,34 @@ Press Play; `ImmutableAudience.Initialized` returns `true` and `AnonymousId` bec
 
 The wizard opens by itself the first time a project loads the package without an `ImmutableAudience.Init` call in its scripts, once per user. To open it any time, use **Tools > Immutable > Audience > Install Wizard**. It checks your publishable key, sends one test message to the server, and gives you the `ImmutableAudience.Init` code for your consent level, either to copy or as a ready-made setup script. It also looks through your scripts and your own packages for an Init call and a leftover `TestMode`. It only reads your project. The one exception is **Create script for me**, which saves `Assets/AudienceSetup.cs` when you click it.
 
+## What the SDK sends
+
+What leaves the device depends on three switches. This describes version 0.7.3.
+
+- **Consent:** `ConsentLevel.None`, `Anonymous` or `Full`.
+- **Define:** the `AUDIENCE_MOBILE_ATTRIBUTION` scripting define. Set it in Player Settings, or with the **Enable for iOS** and **Enable for Android** toggles on an `AudienceMobileBuildSettings` asset.
+- **Switch:** `AudienceConfig.EnableMobileAttribution` (default `false`).
+
+Windows, macOS and Linux send none of the device ids below.
+
+| Data | None | Anonymous | Full | Also needs |
+| --- | --- | --- | --- | --- |
+| Any event | not sent | sent with `anonymousId` and `deviceId` | also `userId` after `Identify` | |
+| `idfv` (iOS) and `android_id` (Android) on `game_launch` | no | yes | yes | nothing, always sent |
+| `att_status` (iOS) on `game_launch` | no | yes | yes | define, switch |
+| `skan_registered` on the `game_launch` that registers SKAdNetwork, once (iOS) | no | yes | yes | define, switch |
+| `gaid_limit_ad_tracking` (Android) on `game_launch` | no | yes, from the second launch | yes, from the second launch | define, switch, `play-services-ads-identifier` |
+| `idfa` (iOS) on `game_launch` | no | no | yes, if ATT is authorized | define, switch |
+| `gaid` (Android) on `game_launch` | no | no | yes, from the second launch, unless limit ad tracking is on | define, switch, `play-services-ads-identifier` |
+| `install_referrer_received` (Android), once per install | no | no | yes, usually from the second launch | define, switch |
+| `tracking_authorization_changed` (iOS), when the ATT status changes | no | yes, without `idfa` | yes, with `idfa` if ATT is authorized | define, switch |
+
+- **Events captured earlier are still sent.** The consent level is recorded when an event is captured. Events queued before `SetConsent(None)` keep that level and are still sent.
+- **`SetConsent(None)`** deletes the anonymous id and the device id.
+- **Anonymous still reads ad ids.** With the define and the switch on, at Anonymous the SDK reads the IDFA (when ATT is authorized), fetches the Android advertising id (and saves it in the SDK's `imtbl_audience` folder under `persistentDataPath`) and fetches the install referrer. It does not send them.
+- **Ad ids arrive one launch after consent is raised.** `game_launch` and the id lookups run once, at `Init`, so raising consent to Full during a run adds no ad ids until the next launch.
+- **`RequestTrackingAuthorizationAsync`** shows Apple's prompt at any consent level, and whatever the switch. The SDK never calls it itself, and logs a warning when it is called in a state where it will not use the IDFA.
+
 ## Documentation
 
 - Integration guide and API reference: <https://docs.immutable.com/docs/products/audience/unity-sdk>

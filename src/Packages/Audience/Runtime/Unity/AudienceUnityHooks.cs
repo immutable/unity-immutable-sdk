@@ -79,14 +79,13 @@ namespace Immutable.Audience.Unity
             ImmutableAudience.MobileIDFAProvider = () => ATTBridge.GetIDFA();
 #endif
 
-#if UNITY_ANDROID && !UNITY_EDITOR
+#if UNITY_ANDROID && !UNITY_EDITOR && AUDIENCE_MOBILE_ATTRIBUTION
+            // Gated on the define so a build that disables attribution at
+            // compile time can't read a stale cache file left over from a prior
+            // install where the define was on. The referrer fetch is a no-op
+            // without the define, so only a stale cache could be read.
             ImmutableAudience.MobileInstallReferrerProvider = ProvideInstallReferrer;
-#if AUDIENCE_MOBILE_ATTRIBUTION
-            // Gated on the define so a build that disables GAID at compile
-            // time can't read a stale cache file left over from a prior
-            // install where the define was on.
             ImmutableAudience.MobileAttributionContextProvider = ProvideAndroidAttributionContext;
-#endif
 #endif
 
             UnityLifecycleBridge.EnsureExists();
