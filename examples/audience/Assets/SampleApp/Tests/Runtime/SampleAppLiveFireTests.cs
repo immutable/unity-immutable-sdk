@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections;
+using System.Linq;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -745,6 +746,127 @@ namespace Immutable.Audience.Samples.SampleApp.Tests
             var capRows = log.Split(new[] { "Autocapture cap reached" }, StringSplitOptions.None).Length - 1;
             Assert.AreEqual(1, capRows, $"cap reached rows. Entries: {log}");
             AssertNoErrors("scene cap");
+        }
+
+        // Button clicks are off by default, so the test switches the group on.
+        // The click is a real ClickEvent through the panel. A tab button is
+        // used because it changes nothing but the visible panel. The event
+        // carries the button's name and its scene, and never its label.
+        [UnityTest]
+        public IEnumerator ButtonClicks_AClickIsCapturedByNameAndNeverByLabel()
+        {
+            yield return LoadAndInit(configure: root =>
+                root.Q<Toggle>(SampleAppUi.Setup.AutocaptureButtonClicks).value = true);
+            yield return null;
+
+            var tab = _root!.Q<Button>(SampleAppUi.Tabs.TypedEvents);
+            var labels = tab.Query<Label>().ToList().Select(l => l.text).Append(tab.text)
+                .Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+            tab.ClickLikeAPlayer();
+
+            yield return SampleAppTestHelpers.WaitForCondition(
+                () => SampleAppTestHelpers.DescribeLogEntries(_root).Contains("Autocaptured button_clicked"),
+                5f, "an SDK debug row for the autocaptured button_clicked event");
+            var log = SampleAppTestHelpers.DescribeLogEntries(_root);
+            StringAssert.Contains("element_id=" + SampleAppUi.Tabs.TypedEvents, log);
+            StringAssert.Contains("element_type=button", log);
+            var row = log.Split(new[] { " | " }, StringSplitOptions.None)
+                .First(r => r.Contains("Autocaptured button_clicked"));
+            StringAssert.Contains("scene_name=" + SampleAppUi.SceneName, row);
+            foreach (var label in labels)
+                StringAssert.DoesNotContain(label, row, "the label text must not be sent");
+        }
+
+        // The extra scene comes from the build, not from code, and holds a
+        // button of its own. A click in it names that scene, where the Load
+        // Scene button that opened it still names SampleApp.
+        [UnityTest]
+        public IEnumerator ButtonClicks_AButtonInTheExtraScene_NamesThatScene()
+        {
+            const string extraScene = "SampleAppExtraScene";
+            yield return LoadAndInit(configure: root =>
+                root.Q<Toggle>(SampleAppUi.Setup.AutocaptureButtonClicks).value = true);
+            yield return null;
+
+            // Click() runs the button's handler, which loads the scene. The click
+            // event is what the SDK sees.
+            var loadScene = _root!.Q<Button>(SampleAppUi.Buttons.LoadScene);
+            loadScene.Click();
+            loadScene.ClickLikeAPlayer();
+            yield return SampleAppTestHelpers.WaitForCondition(
+                () => SampleAppTestHelpers.DescribeLogEntries(_root).Contains("Autocaptured scene_loaded"),
+                5f, $"{extraScene} to load and the SDK to see it");
+            yield return null;
+
+            Button? extraButton = null;
+            yield return SampleAppTestHelpers.WaitForCondition(() =>
+            {
+                var scene = SceneManager.GetSceneByName(extraScene);
+                if (!scene.isLoaded) return false;
+                foreach (var root in scene.GetRootGameObjects())
+                {
+                    var document = root.GetComponentInChildren<UIDocument>(true);
+                    extraButton = document != null ? document.rootVisualElement?.Q<Button>(SampleAppUi.Buttons.ExtraScene) : null;
+                    if (extraButton != null) return true;
+                }
+                return false;
+            }, 5f, "the button in the extra scene");
+            extraButton!.ClickLikeAPlayer();
+
+            yield return SampleAppTestHelpers.WaitForCondition(
+                () => SampleAppTestHelpers.DescribeLogEntries(_root).Contains("element_id=" + SampleAppUi.Buttons.ExtraScene),
+                5f, "an SDK debug row for the click in the extra scene");
+            var rows = SampleAppTestHelpers.DescribeLogEntries(_root).Split(new[] { " | " }, StringSplitOptions.None);
+            StringAssert.Contains("scene_name=" + extraScene,
+                rows.First(r => r.Contains("element_id=" + SampleAppUi.Buttons.ExtraScene)));
+            StringAssert.Contains("scene_name=" + SampleAppUi.SceneName,
+                rows.First(r => r.Contains("element_id=" + SampleAppUi.Buttons.LoadScene)));
+        }
+
+        [UnityTest]
+        public IEnumerator ButtonClicks_LeftAtTheirDefault_SendNothing()
+        {
+            yield return LoadAndInit();
+            yield return null;
+            var baseline = ImmutableAudience.QueueSize;
+
+            _root!.Q<Button>(SampleAppUi.Tabs.TypedEvents).ClickLikeAPlayer();
+            yield return null;
+
+            Assert.AreEqual(baseline, ImmutableAudience.QueueSize, "queued events after a click with the group off");
+            StringAssert.DoesNotContain("Autocaptured button_clicked", SampleAppTestHelpers.DescribeLogEntries(_root));
+        }
+
+        // The cap is per session. 120 clicks must queue exactly 50 events and
+        // log the cap once.
+        [UnityTest]
+        public IEnumerator ButtonClicks_StopAtTheSessionCap()
+        {
+            const int cap = 50;
+            const int clicks = 120;
+
+            yield return LoadAndInit(configure: root =>
+            {
+                root.Q<Toggle>(SampleAppUi.Setup.AutocaptureButtonClicks).value = true;
+                root.Q<TextField>(SampleAppUi.Setup.FlushInterval).value = "60000";
+                root.Q<TextField>(SampleAppUi.Setup.FlushSize).value = "10000";
+            });
+            yield return null;
+
+            var baseline = ImmutableAudience.QueueSize;
+            var tab = _root!.Q<Button>(SampleAppUi.Tabs.TypedEvents);
+            for (var i = 0; i < clicks; i++)
+            {
+                tab.ClickLikeAPlayer();
+                yield return null;
+            }
+
+            Assert.AreEqual(cap, ImmutableAudience.QueueSize - baseline,
+                "queued events after 120 button clicks");
+            var log = SampleAppTestHelpers.DescribeLogEntries(_root);
+            var capRows = log.Split(new[] { "Autocapture cap reached" }, StringSplitOptions.None).Length - 1;
+            Assert.AreEqual(1, capRows, $"cap reached rows. Entries: {log}");
+            AssertNoErrors("button cap");
         }
 
         [UnityTest]

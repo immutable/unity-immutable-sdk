@@ -123,6 +123,23 @@ namespace Immutable.Audience.Tests
         }
 
         [Test]
+        public void Track_ButtonClicked_WarnsOnlyOnceTheGroupIsSwitchedOn()
+        {
+            ImmutableAudience.Init(MakeConfig());
+            ImmutableAudience.Track("button_clicked");
+            Assert.IsEmpty(ClashWarnings(), "group is off by default");
+            ImmutableAudience.Shutdown();
+
+            var config = MakeConfig();
+            config.Autocapture.ButtonClicks.Enabled = true;
+            ImmutableAudience.Init(config);
+            ImmutableAudience.Track("button_clicked");
+            ImmutableAudience.Track("button_clicked");
+
+            StringAssert.Contains("AudienceConfig.Autocapture.ButtonClicks.Enabled = false", ClashWarnings().Single());
+        }
+
+        [Test]
         public void Track_GroupSwitchedOff_SendsWithoutWarning()
         {
             var config = MakeConfig();

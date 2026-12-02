@@ -82,6 +82,7 @@ namespace Immutable.Audience.Tests
         [TestCase(AutocaptureGroup.Scenes, ConsentLevel.Anonymous)]
         [TestCase(AutocaptureGroup.FirstLaunch, ConsentLevel.Anonymous)]
         [TestCase(AutocaptureGroup.AppUpdated, ConsentLevel.Anonymous)]
+        [TestCase(AutocaptureGroup.ButtonClicks, ConsentLevel.Anonymous)]
         public void MinimumConsent_MatchesWhatEachGroupCollects(AutocaptureGroup group, ConsentLevel expected)
         {
             Assert.AreEqual(expected, AutocaptureGroups.MinimumConsent(group));
@@ -98,6 +99,27 @@ namespace Immutable.Audience.Tests
             Assert.IsTrue(limiter.TryNoteNameClash(eventName, ConsentLevel.Anonymous, out var group));
             Assert.AreEqual(expected, group);
             Assert.IsFalse(limiter.TryNoteNameClash(eventName, ConsentLevel.Anonymous, out _));
+        }
+
+        // Off by default, so a game that sends its own button_clicked is not
+        // warned until it switches the group on.
+        [Test]
+        public void ButtonClicks_IsOffByDefaultAndAdmitsNothingUntilSwitchedOn()
+        {
+            var off = new AutocaptureLimiter(new AutocaptureConfig());
+            var config = new AutocaptureConfig();
+            config.ButtonClicks.Enabled = true;
+            var on = new AutocaptureLimiter(config);
+
+            Assert.IsFalse(off.IsEnabled(AutocaptureGroup.ButtonClicks));
+            Assert.IsTrue(off.IsEnabled(AutocaptureGroup.Scenes));
+            Assert.AreEqual((false, false), off.TryAdmit(AutocaptureGroup.ButtonClicks, ConsentLevel.Full, "s1"));
+            Assert.IsFalse(off.TryNoteNameClash("button_clicked", ConsentLevel.Full, out _));
+
+            Assert.IsTrue(on.TryAdmit(AutocaptureGroup.ButtonClicks, ConsentLevel.Anonymous, "s1").allowed);
+            Assert.IsFalse(on.TryAdmit(AutocaptureGroup.ButtonClicks, ConsentLevel.None, "s1").allowed);
+            Assert.IsTrue(on.TryNoteNameClash("button_clicked", ConsentLevel.Anonymous, out var group));
+            Assert.AreEqual(AutocaptureGroup.ButtonClicks, group);
         }
 
         [Test]

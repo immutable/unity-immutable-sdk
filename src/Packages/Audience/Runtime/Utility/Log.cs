@@ -219,6 +219,9 @@ namespace Immutable.Audience
             $"Track(\"{eventName}\") uses an event name the SDK always sends itself, " +
             "and it cannot be switched off, so it will arrive twice. Use a different event name.";
 
+        internal static string ButtonHookThrew(Exception ex) =>
+            $"Button hook threw {ex.GetType().Name}: {ex.Message}. Button clicks may not be captured.";
+
         internal static string SceneHookThrew(Exception ex) =>
             $"Scene hook threw {ex.GetType().Name}: {ex.Message}. The scene event was skipped.";
 

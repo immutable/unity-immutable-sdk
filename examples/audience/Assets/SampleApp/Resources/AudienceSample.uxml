@@ -143,6 +143,12 @@
                                     <ui:Label class="helper-text below-field"
                                              text="Sends app_updated on the first launch after the game version changes." />
                                 </ui:VisualElement>
+
+                                <ui:VisualElement class="field">
+                                    <ui:Toggle name="autocapture-button-clicks" label="BUTTON CLICKS" value="false" />
+                                    <ui:Label class="helper-text below-field"
+                                             text="Off by default. Sends button_clicked with the button name and its scene when a UI button is pressed, never its label. Names can reveal unreleased content." />
+                                </ui:VisualElement>
                             </ui:VisualElement>
                         </ui:VisualElement>
 

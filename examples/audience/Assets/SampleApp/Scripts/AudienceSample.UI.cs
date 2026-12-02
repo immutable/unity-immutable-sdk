@@ -54,7 +54,7 @@ namespace Immutable.Audience.Samples.SampleApp
         private Toggle _testMode;
         private DropdownField _initialConsent;
         private Toggle _debug, _enableMobileAttribution;
-        private Toggle _autoScenes, _autoFirstLaunch, _autoAppUpdated;
+        private Toggle _autoScenes, _autoFirstLaunch, _autoAppUpdated, _autoButtonClicks;
         private Label _autoSummary;
         private Button _btnInit, _btnFlush, _btnReset, _btnShutdown, _btnRequestAtt;
 
@@ -189,11 +189,12 @@ namespace Immutable.Audience.Samples.SampleApp
             _autoScenes           = Require<Toggle>("autocapture-scenes");
             _autoFirstLaunch          = Require<Toggle>("autocapture-first-launch");
             _autoAppUpdated           = Require<Toggle>("autocapture-app-updated");
+            _autoButtonClicks         = Require<Toggle>("autocapture-button-clicks");
             _autoSummary              = Require<Label>("autocapture-summary");
             // Inject a tick Label — Unity 2021.3 runtime panels render the
             // checked state as a plain coloured square otherwise. USS hides
             // the tick when unchecked.
-            foreach (var toggle in new[] { _debug, _testMode, _enableMobileAttribution, _autoScenes, _autoFirstLaunch, _autoAppUpdated })
+            foreach (var toggle in new[] { _debug, _testMode, _enableMobileAttribution, _autoScenes, _autoFirstLaunch, _autoAppUpdated, _autoButtonClicks })
             {
                 var checkmark = toggle.Q<VisualElement>(className: "unity-toggle__checkmark");
                 if (checkmark == null) continue;
@@ -334,7 +335,7 @@ namespace Immutable.Audience.Samples.SampleApp
             _initialConsent.RegisterValueChangedCallback(_ => RefreshStatusBar());
             _baseUrl.RegisterValueChangedCallback(_ => RefreshStatusBar());
             _enableMobileAttribution.RegisterValueChangedCallback(_ => UpdateAttButtonGate());
-            foreach (var toggle in new[] { _autoScenes, _autoFirstLaunch, _autoAppUpdated })
+            foreach (var toggle in new[] { _autoScenes, _autoFirstLaunch, _autoAppUpdated, _autoButtonClicks })
                 toggle.RegisterValueChangedCallback(_ => RefreshAutocaptureSummary());
             RefreshAutocaptureSummary();
 
@@ -717,8 +718,8 @@ namespace Immutable.Audience.Samples.SampleApp
         }
 
         // The Setup tab's autocapture switches.
-        internal (bool scenes, bool firstLaunch, bool appUpdated) CaptureAutocaptureForm() =>
-            (_autoScenes.value, _autoFirstLaunch.value, _autoAppUpdated.value);
+        internal (bool scenes, bool firstLaunch, bool appUpdated, bool buttonClicks) CaptureAutocaptureForm() =>
+            (_autoScenes.value, _autoFirstLaunch.value, _autoAppUpdated.value, _autoButtonClicks.value);
 
         // Names the groups that are on, so the state shows while the accordion is closed.
         private void RefreshAutocaptureSummary()
@@ -727,7 +728,8 @@ namespace Immutable.Audience.Samples.SampleApp
             if (_autoScenes.value) on.Add("scenes");
             if (_autoFirstLaunch.value) on.Add("first launch");
             if (_autoAppUpdated.value) on.Add("app updated");
-            _autoSummary.text = on.Count == 3 ? "all on" : on.Count == 0 ? "all off" : string.Join(", ", on);
+            if (_autoButtonClicks.value) on.Add("button clicks");
+            _autoSummary.text = on.Count == 4 ? "all on" : on.Count == 0 ? "all off" : string.Join(", ", on);
         }
 
         // "Unload Scene" while the extra scene is loaded, "Load Scene" otherwise.

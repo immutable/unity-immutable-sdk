@@ -1,0 +1,16 @@
+{
+    "name": "Immutable.Audience.Unity.UIToolkit",
+    "rootNamespace": "Immutable.Audience.Unity.UIToolkit",
+    "references": ["Immutable.Audience.Runtime", "Immutable.Audience.Unity"],
+    "includePlatforms": ["Android", "Editor", "iOS", "LinuxStandalone64", "macOSStandalone", "WindowsStandalone64"],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": ["IMMUTABLE_AUDIENCE_UITK"],
+    "versionDefines": [
+        { "name": "com.unity.modules.uielements", "expression": "0.0.0", "define": "IMMUTABLE_AUDIENCE_UITK" }
+    ],
+    "noEngineReferences": false
+}
