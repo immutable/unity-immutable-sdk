@@ -180,6 +180,15 @@ namespace Immutable.Audience
             $"RequestTrackingAuthorizationAsync threw {ex.GetType().Name}: {ex.Message}. " +
             "Returning NotDetermined.";
 
+        internal static string TrackingAuthorizationNotUsed(bool attributionEnabled, ConsentLevel consent) =>
+            "RequestTrackingAuthorizationAsync shows the system prompt, but the SDK will not use the IDFA " +
+            $"in this state (EnableMobileAttribution is {(attributionEnabled ? "on" : "off")}, consent is {consent}). " +
+            "The SDK sends the IDFA only at Full consent with EnableMobileAttribution on.";
+
+        internal const string TrackingAuthorizationBeforeInit =
+            "RequestTrackingAuthorizationAsync was called before Init, so the SDK does not know yet whether it will use the IDFA. " +
+            "The SDK sends the IDFA only at Full consent with EnableMobileAttribution on.";
+
         internal static string MobileInstallReferrerProviderThrew(Exception ex) =>
             $"MobileInstallReferrerProvider threw {ex.GetType().Name}: {ex.Message}. " +
             "install_referrer_received will not fire on this launch.";

@@ -10,8 +10,8 @@ namespace Immutable.Audience.Tests
         [Test]
         public void EnableMobileAttribution_DefaultsToFalse()
         {
-            // Default-off matters: a studio that never opts in must ship a
-            // clean binary, no AD_ID permission, NSPrivacyTracking false.
+            // Default-off matters: a studio that never opts in must run no
+            // attribution code and ship NSPrivacyTracking false.
             var config = new AudienceConfig();
             Assert.IsFalse(config.EnableMobileAttribution);
         }

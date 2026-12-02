@@ -81,8 +81,8 @@ namespace Immutable.Audience
         internal static volatile Func<string?>? MobileInstallReferrerProvider;
 
         // Returns the current iOS ATT status int (0=notDetermined, 1=restricted,
-        // 2=denied, 3=authorized). Used by tracking_authorization_changed detection
-        // on Init and OnResume. Set by the Unity layer on iOS; null elsewhere.
+        // 2=denied, 3=authorized). Read at Init for tracking_authorization_changed
+        // detection; OnResume does not call it. Set by the Unity layer on iOS; null elsewhere.
         internal static volatile Func<int?>? MobileATTStatusProvider;
 
         // Returns the IDFA string when ATT is authorized. Included in
@@ -771,6 +771,14 @@ namespace Immutable.Audience
         /// <summary>
         /// Changes the player's consent level. Persists across restart.
         /// </summary>
+        /// <remarks>
+        /// Consent is recorded when an event is captured. Setting
+        /// <see cref="ConsentLevel.None"/> ends the session and deletes the
+        /// anonymous id and the device id, but events already queued keep the
+        /// level they were captured with and are still sent. Raising consent
+        /// during a run does not add advertising ids until the next launch,
+        /// because they are read once, at <see cref="Init"/>.
+        /// </remarks>
         /// <param name="level">The new consent level.</param>
         public static void SetConsent(ConsentLevel level)
         {
@@ -945,10 +953,15 @@ namespace Immutable.Audience
         /// <para>
         /// Studios decide when to show the prompt. Apple's HIG requires it
         /// to fire at a moment that makes the value to the player obvious,
-        /// not at SDK Init. The IDFA, when authorized, is collected
-        /// automatically on the next <see cref="ImmutableAudience.Init"/> via
-        /// the <c>game_launch</c> event when
-        /// <see cref="AudienceConfig.EnableMobileAttribution"/> is set.
+        /// not at SDK Init. The SDK shows it at any consent level and whatever
+        /// <see cref="AudienceConfig.EnableMobileAttribution"/> is, because the
+        /// permission covers the whole app. After the player allows tracking,
+        /// the IDFA is sent in the <c>game_launch</c> event on the next
+        /// <see cref="ImmutableAudience.Init"/>, but only at
+        /// <see cref="ConsentLevel.Full"/> with
+        /// <see cref="AudienceConfig.EnableMobileAttribution"/> and the
+        /// <c>AUDIENCE_MOBILE_ATTRIBUTION</c> define on. In any other state, or
+        /// before Init, the SDK logs a warning and still shows the prompt.
         /// </para>
         /// <para>
         /// Resolves to <see cref="TrackingAuthorizationStatus.NotDetermined"/>
@@ -957,7 +970,7 @@ namespace Immutable.Audience
         /// </para>
         /// <list type="bullet">
         ///   <item>The user has not yet been prompted, or the prompt was dismissed without a choice.</item>
-        ///   <item>The platform is not iOS, or the iOS version is &lt; 14.</item>
+        ///   <item>The platform is not iOS, the iOS version is &lt; 14, or the build does not have the <c>AUDIENCE_MOBILE_ATTRIBUTION</c> define.</item>
         ///   <item>The native call threw an unexpected exception (logged via <c>Log.Warn</c>).</item>
         /// </list>
         /// </remarks>
@@ -969,6 +982,8 @@ namespace Immutable.Audience
             var provider = TrackingAuthorizationRequestProvider;
             if (provider == null)
                 return TrackingAuthorizationStatus.NotDetermined;
+
+            WarnIfIdfaWillNotBeUsed();
 
             int status;
             try
@@ -993,6 +1008,21 @@ namespace Immutable.Audience
                 CheckAndFireAttStatusChanged(config, _state.Level, status);
 
             return (TrackingAuthorizationStatus)status;
+        }
+
+        // The prompt is app-wide and studios own it, so it is never blocked here.
+        private static void WarnIfIdfaWillNotBeUsed()
+        {
+            var config = _config;
+            if (!_initialized || config == null)
+            {
+                Log.Warn(AudienceLogs.TrackingAuthorizationBeforeInit);
+                return;
+            }
+
+            var level = _state.Level;
+            if (!config.EnableMobileAttribution || !level.CanIdentify())
+                Log.Warn(AudienceLogs.TrackingAuthorizationNotUsed(config.EnableMobileAttribution, level));
         }
 
         // -----------------------------------------------------------------

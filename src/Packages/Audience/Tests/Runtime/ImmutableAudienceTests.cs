@@ -2377,6 +2377,93 @@ namespace Immutable.Audience.Tests
             Assert.AreEqual(TrackingAuthorizationStatus.NotDetermined, status);
         }
 
+        // The prompt is app-wide, so the SDK never blocks it. It warns instead
+        // when the SDK itself will not use the IDFA in the current state.
+
+        private async Task<(TrackingAuthorizationStatus Status, int Calls, List<string> Warnings)> RequestPromptCapturingLog()
+        {
+            var calls = 0;
+            ImmutableAudience.TrackingAuthorizationRequestProvider = () => { calls++; return Task.FromResult(3); };
+            var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            Log.Writer = lines.Enqueue;
+            try
+            {
+                var status = await ImmutableAudience.RequestTrackingAuthorizationAsync();
+                return (status, calls, lines.Where(l => l.Contains("WARN")).ToList());
+            }
+            finally { Log.Writer = null; }
+        }
+
+        [Test]
+        public async Task RequestTrackingAuthorization_BeforeInit_WarnsAndStillCallsProvider()
+        {
+            var (status, calls, warnings) = await RequestPromptCapturingLog();
+
+            Assert.AreEqual(TrackingAuthorizationStatus.Authorized, status);
+            Assert.AreEqual(1, calls, "the prompt must still be requested");
+            StringAssert.Contains("before Init", warnings.Single());
+        }
+
+        [Test]
+        public async Task RequestTrackingAuthorization_AttributionOff_WarnsAndStillCallsProvider()
+        {
+            var config = MakeConfig(ConsentLevel.Full);
+            config.EnableMobileAttribution = false;
+            ImmutableAudience.Init(config);
+
+            var (status, calls, warnings) = await RequestPromptCapturingLog();
+
+            Assert.AreEqual(TrackingAuthorizationStatus.Authorized, status);
+            Assert.AreEqual(1, calls, "the prompt must still be requested");
+            var warning = warnings.Single();
+            StringAssert.Contains("will not use the IDFA", warning);
+            StringAssert.Contains("EnableMobileAttribution is off", warning);
+        }
+
+        [Test]
+        public async Task RequestTrackingAuthorization_ConsentBelowFull_WarnsAndStillCallsProvider()
+        {
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            config.EnableMobileAttribution = true;
+            ImmutableAudience.Init(config);
+
+            var (status, calls, warnings) = await RequestPromptCapturingLog();
+
+            Assert.AreEqual(TrackingAuthorizationStatus.Authorized, status);
+            Assert.AreEqual(1, calls, "the prompt must still be requested");
+            var warning = warnings.Single();
+            StringAssert.Contains("will not use the IDFA", warning);
+            StringAssert.Contains("consent is Anonymous", warning);
+        }
+
+        [Test]
+        public async Task RequestTrackingAuthorization_AttributionOnAtFull_DoesNotWarn()
+        {
+            var config = MakeConfig(ConsentLevel.Full);
+            config.EnableMobileAttribution = true;
+            ImmutableAudience.Init(config);
+
+            var (_, calls, warnings) = await RequestPromptCapturingLog();
+
+            Assert.AreEqual(1, calls);
+            Assert.IsEmpty(warnings, "the SDK will use the IDFA in this state");
+        }
+
+        [Test]
+        public async Task RequestTrackingAuthorization_NoProvider_DoesNotWarn()
+        {
+            var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            Log.Writer = lines.Enqueue;
+            try
+            {
+                // No prompt can be shown (not iOS, or no define), so there is nothing to warn about.
+                await ImmutableAudience.RequestTrackingAuthorizationAsync();
+            }
+            finally { Log.Writer = null; }
+
+            Assert.IsEmpty(lines);
+        }
+
         // -----------------------------------------------------------------
         // Shutdown
         // -----------------------------------------------------------------
