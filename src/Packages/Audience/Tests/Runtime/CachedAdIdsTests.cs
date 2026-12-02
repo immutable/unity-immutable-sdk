@@ -55,6 +55,12 @@ namespace Immutable.Audience.Tests
             AudiencePaths.AttStatusFile(_testDir),
         };
 
+        private string[] AdIdFiles => new[]
+        {
+            AudiencePaths.GAIDFile(_testDir),
+            AudiencePaths.InstallReferrerFile(_testDir),
+        };
+
         private string[] KeptFiles => new[]
         {
             AudiencePaths.InstallReferrerSentFile(_testDir),
@@ -94,17 +100,82 @@ namespace Immutable.Audience.Tests
             Assert.AreEqual(ConsentLevel.None, ConsentStore.Load(_testDir));
         }
 
+        // Leaving Full deletes the ad id files. The ATT status is not an ad id, so it stays until None.
         [Test]
-        public void SetConsent_BetweenAnonymousAndFull_DeletesNothing()
+        public void SetConsent_FullToAnonymous_DeletesTheAdIdFiles_ButNotTheAttStatusOrTheQueue()
         {
             ImmutableAudience.Init(MakeConfig(ConsentLevel.Full));
+            ImmutableAudience.Track("queued_at_full");
+            ImmutableAudience.FlushQueueToDiskForTesting();
+            var queued = Directory.GetFiles(AudiencePaths.QueueDir(_testDir), "*.json");
+            var queuedText = queued.Select(File.ReadAllText).ToArray();
             CreateCacheFiles();
 
             ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
-            AssertExist(CachedFiles, "after Full to Anonymous");
+
+            AssertGone(AdIdFiles, "after Full to Anonymous");
+            AssertExist(new[] { AudiencePaths.AttStatusFile(_testDir) }, "after Full to Anonymous");
+            AssertExist(KeptFiles, "after Full to Anonymous");
+            Assert.IsNotEmpty(queuedText);
+            CollectionAssert.IsSubsetOf(queuedText,
+                Directory.GetFiles(AudiencePaths.QueueDir(_testDir), "*.json").Select(File.ReadAllText).ToArray(),
+                "queued events are untouched by a downgrade");
+        }
+
+        [Test]
+        public void SetConsent_AnonymousToFull_DeletesNothing()
+        {
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Anonymous));
+            CreateCacheFiles();
 
             ImmutableAudience.SetConsent(ConsentLevel.Full);
+
             AssertExist(CachedFiles, "after Anonymous to Full");
+        }
+
+        [Test]
+        public void SetConsent_NoneToAnonymous_DeletesNothing()
+        {
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.None));
+            CreateCacheFiles();
+
+            ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+
+            AssertExist(CachedFiles, "when consent is raised");
+        }
+
+        [Test]
+        public void Init_WithPersistedAnonymous_DeletesLeftoverAdIdFiles_EvenWhenConfigSaysFull()
+        {
+            ConsentStore.Save(_testDir, ConsentLevel.Anonymous);
+            CreateCacheFiles();
+
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Full));
+
+            AssertGone(AdIdFiles, "at Init when the saved consent is Anonymous");
+            AssertExist(new[] { AudiencePaths.AttStatusFile(_testDir) }, "at Init when the saved consent is Anonymous");
+            AssertExist(KeptFiles, "at Init when the saved consent is Anonymous");
+        }
+
+        [Test]
+        public void Init_WithPersistedFull_DeletesNothing()
+        {
+            ConsentStore.Save(_testDir, ConsentLevel.Full);
+            CreateCacheFiles();
+
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Anonymous));
+
+            AssertExist(CachedFiles, "at Init when the saved consent is Full");
+        }
+
+        [Test]
+        public void Init_WithOnlyTheConfigBelowFull_DeletesNothing()
+        {
+            CreateCacheFiles();
+
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Anonymous));
+
+            AssertExist(CachedFiles, "when no consent was ever saved");
         }
 
         [Test]
@@ -145,10 +216,10 @@ namespace Immutable.Audience.Tests
         }
 
         [TestCase(null, true)]
-        [TestCase(ConsentLevel.Anonymous, true)]
-        [TestCase(ConsentLevel.Full, true)]
         [TestCase(ConsentLevel.None, false)]
-        public void WriteIfConsented_SkipsTheWrite_OnlyWhenTheSavedConsentIsNone(ConsentLevel? saved, bool expectWrite)
+        [TestCase(ConsentLevel.Anonymous, false)]
+        [TestCase(ConsentLevel.Full, true)]
+        public void WriteIfConsented_WritesOnlyWhenNoLevelWasSavedOrItIsFull(ConsentLevel? saved, bool expectWrite)
         {
             if (saved.HasValue) ConsentStore.Save(_testDir, saved.Value);
             var wrote = false;
@@ -158,9 +229,10 @@ namespace Immutable.Audience.Tests
             Assert.AreEqual(expectWrite, wrote);
         }
 
-        // A fetch that started before the withdrawal and finishes after it must not leave its file behind.
-        [Test]
-        public void SetConsent_None_WaitsForAWriteInProgress_ThenDeletesItsFile()
+        // A fetch that started at Full and finishes after consent drops must not leave its file behind.
+        [TestCase(ConsentLevel.None)]
+        [TestCase(ConsentLevel.Anonymous)]
+        public void SetConsent_Downgrade_WaitsForAWriteInProgress_ThenDeletesItsFile(ConsentLevel downgradeTo)
         {
             ImmutableAudience.Init(MakeConfig(ConsentLevel.Full));
             Directory.CreateDirectory(AudiencePaths.AudienceDir(_testDir));
@@ -176,9 +248,9 @@ namespace Immutable.Audience.Tests
             }));
             Assert.IsTrue(writing.Wait(TimeSpan.FromSeconds(5)));
 
-            var withdraw = Task.Run(() => ImmutableAudience.SetConsent(ConsentLevel.None));
+            var withdraw = Task.Run(() => ImmutableAudience.SetConsent(downgradeTo));
             // The level is saved just before the delete that has to wait for the write.
-            SpinWait.SpinUntil(() => ConsentStore.Load(_testDir) == ConsentLevel.None, TimeSpan.FromSeconds(5));
+            SpinWait.SpinUntil(() => ConsentStore.Load(_testDir) == downgradeTo, TimeSpan.FromSeconds(5));
             Thread.Sleep(100);
             release.Set();
 

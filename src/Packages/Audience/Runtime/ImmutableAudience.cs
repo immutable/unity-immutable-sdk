@@ -63,17 +63,18 @@ namespace Immutable.Audience
         // Set by the Unity layer; null in pure-C# environments.
         internal static volatile Func<bool?>? MobileAttributionProvider;
 
-        // Called during Init when config.EnableMobileAttribution is true.
-        // Returns iOS attribution context (attStatus, idfa) to merge into
-        // game_launch properties. Set by the Unity layer.
-        internal static volatile Func<IReadOnlyDictionary<string, object>?>? MobileAttributionContextProvider;
+        // Called during Init when config.EnableMobileAttribution is true. The argument
+        // is true only at Full consent: below it the provider must read no advertising
+        // id (idfa, gaid) and start no fetch, and returns only the ATT status.
+        // Returns the context to merge into game_launch properties. Set by the Unity layer.
+        internal static volatile Func<bool, IReadOnlyDictionary<string, object>?>? MobileAttributionContextProvider;
 
         // Backs RequestTrackingAuthorizationAsync. Set by the Unity layer to
         // ATTBridge.RequestAsync; null in pure-C# environments and on
         // non-iOS platforms (the public API resolves to NotDetermined).
         internal static volatile Func<Task<int>>? TrackingAuthorizationRequestProvider;
 
-        // Called during Init when config.EnableMobileAttribution is true.
+        // Called during Init when config.EnableMobileAttribution is true and consent is Full.
         // Returns the cached Android Play Install Referrer string, or null if
         // not yet cached (first launch, async fetch may complete after
         // game_launch fires) or none exists for this install. Set by the Unity
@@ -297,32 +298,35 @@ namespace Immutable.Audience
 
             // Only the persisted level: config.Consent is often None until the
             // game's consent screen has loaded, and that is not a withdrawal.
-            if (persistedConsent == ConsentLevel.None)
-                CachedAdIds.Delete(config.PersistentDataPath!);
+            if (persistedConsent.HasValue && persistedConsent.Value < ConsentLevel.Full)
+                CachedAdIds.DeleteForLevel(config.PersistentDataPath!, persistedConsent.Value);
 
             // session_start fires before game_launch so the wire stream
             // shows the new sessionId ahead of the launch event.
             sessionToStart?.Start();
 
-            // Consent gate before invoking attribution providers: SKAN
-            // registration and Install Referrer fetch are network side
-            // effects, and IDFA / ATT status reads are privacy-sensitive.
-            // CanTrack() == false (consent None) means we have no licence
-            // to run any of them, regardless of whether EnableMobileAttribution
-            // is set in config.
+            // Consent gate before invoking attribution providers. SKAN registration and
+            // the ATT status read need Anonymous. The advertising ids (IDFA, Android
+            // advertising id, install referrer) are read and fetched only at Full, so
+            // below it the providers touch none of them.
             bool? skanRegistered = null;
             IReadOnlyDictionary<string, object>? attributionContext = null;
             string? installReferrer = null;
             if (config.EnableMobileAttribution && consentAtInit.CanTrack())
             {
+                var includeAdIds = consentAtInit.CanIdentify();
+
                 try { skanRegistered = MobileAttributionProvider?.Invoke(); }
                 catch (Exception ex) { Log.Warn(AudienceLogs.MobileAttributionProviderThrew(ex)); }
 
-                try { attributionContext = MobileAttributionContextProvider?.Invoke(); }
+                try { attributionContext = MobileAttributionContextProvider?.Invoke(includeAdIds); }
                 catch (Exception ex) { Log.Warn(AudienceLogs.MobileAttributionContextProviderThrew(ex)); }
 
-                try { installReferrer = MobileInstallReferrerProvider?.Invoke(); }
-                catch (Exception ex) { Log.Warn(AudienceLogs.MobileInstallReferrerProviderThrew(ex)); }
+                if (includeAdIds)
+                {
+                    try { installReferrer = MobileInstallReferrerProvider?.Invoke(); }
+                    catch (Exception ex) { Log.Warn(AudienceLogs.MobileInstallReferrerProviderThrew(ex)); }
+                }
             }
 
             FireGameLaunch(config, consentAtInit, skanRegistered, attributionContext);
@@ -782,9 +786,11 @@ namespace Immutable.Audience
         /// Consent is recorded when an event is captured. Setting
         /// <see cref="ConsentLevel.None"/> ends the session and deletes the
         /// anonymous id and the device id, but events already queued keep the
-        /// level they were captured with and are still sent. Raising consent
-        /// during a run does not add advertising ids until the next launch,
-        /// because they are read once, at <see cref="Init"/>.
+        /// level they were captured with and are still sent. Dropping below
+        /// <see cref="ConsentLevel.Full"/> also deletes the cached Android
+        /// advertising id and install referrer. Raising consent during a run
+        /// does not add advertising ids until the next launch, because they
+        /// are read once, at <see cref="Init"/>, and only at Full.
         /// </remarks>
         /// <param name="level">The new consent level.</param>
         public static void SetConsent(ConsentLevel level)
@@ -877,8 +883,11 @@ namespace Immutable.Audience
                 // captured, but previously-recorded events are not purged.
                 oldSession?.Dispose();
                 Identity.Reset(config.PersistentDataPath!);
-                CachedAdIds.Delete(config.PersistentDataPath!);
             }
+
+            // Cached files only. Queued events are never touched.
+            if (level < ConsentLevel.Full && level < previous)
+                CachedAdIds.DeleteForLevel(config.PersistentDataPath!, level);
 
             newSession?.Start();
             if (level != ConsentLevel.None) SendPendingAutocapture();
@@ -1247,10 +1256,26 @@ namespace Immutable.Audience
                 {
                     m.Remove(MessageFields.UserId);
                     m.Remove(MessageFields.IdentityType);
+                    StripAdIds(m);
                 }
                 return m;
             });
         }
+
+        // The ad ids ride only on the SDK's own launch and ATT events. Read at Full, they
+        // can reach here after consent has dropped; the level stamped just above decides.
+        // A game's own properties are left alone.
+        private static void StripAdIds(Dictionary<string, object> m)
+        {
+            if (!(m.TryGetValue("eventName", out var name) && name is string eventName)) return;
+            if (eventName != BuiltInEvents.GameLaunch && eventName != BuiltInEvents.TrackingAuthorizationChanged) return;
+            if (!(m.TryGetValue("properties", out var value) && value is Dictionary<string, object> properties)) return;
+
+            properties.Remove("idfa");
+            properties.Remove("gaid");
+        }
+
+        private static bool IsAdIdKey(string key) => key == "idfa" || key == "gaid";
 
         // Identify / Alias require Full; drop if consent has downgraded.
         private static void EnqueueIdentity(Dictionary<string, object>? msg)
@@ -1620,15 +1645,16 @@ namespace Immutable.Audience
 
             // iOS ATT/IDFA snapshot, merged after Unity context so attribution
             // keys are authoritative if both sources happen to set the same key.
-            // idfa and gaid are cross-app device identifiers, same privacy class
-            // as userId; gate them at Full-only. State-class keys (att_status,
+            // idfa and gaid are cross-app device identifiers, same privacy class as
+            // userId, so Full only. The Unity providers read neither below Full;
+            // this is the second gate. State-class keys (att_status,
             // gaid_limit_ad_tracking) are non-identifying and ship at Anon+Full.
             if (attributionContext != null)
             {
                 var canIdentify = consentAtInit.CanIdentify();
                 foreach (var kvp in attributionContext)
                 {
-                    if ((kvp.Key == "idfa" || kvp.Key == "gaid") && !canIdentify)
+                    if (!canIdentify && IsAdIdKey(kvp.Key))
                         continue;
                     properties[kvp.Key] = kvp.Value;
                 }

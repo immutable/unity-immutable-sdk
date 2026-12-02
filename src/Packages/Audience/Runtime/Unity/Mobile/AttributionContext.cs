@@ -7,6 +7,9 @@ namespace Immutable.Audience.Unity.Mobile
     // Builds the platform attribution snapshot that ships on game_launch when
     // EnableMobileAttribution is true.
     //
+    // includeAdIds is true only at Full consent. Below it nothing but the ATT
+    // status is read: no IDFA, no cached advertising id.
+    //
     // iOS: ATT status is always read; IDFA is only included when status is
     // authorized (Apple returns the all-zeros UUID otherwise, which the native
     // bridge filters to null).
@@ -35,7 +38,7 @@ namespace Immutable.Audience.Unity.Mobile
         // persistentDataPath is required for Android (GAID disk cache); iOS
         // ignores it. Returns a possibly-empty dict (never null) so callers
         // can merge unconditionally.
-        internal static IReadOnlyDictionary<string, object> Capture(string? persistentDataPath = null)
+        internal static IReadOnlyDictionary<string, object> Capture(bool includeAdIds, string? persistentDataPath = null)
         {
             var props = new Dictionary<string, object>();
 
@@ -52,7 +55,7 @@ namespace Immutable.Audience.Unity.Mobile
             // bridge already returns null for the zero-UUID case, but gating
             // here makes the contract explicit and survives a future native
             // change.
-            if (status == 3)
+            if (includeAdIds && status == 3)
             {
                 var idfa = ATTBridge.GetIDFA();
                 if (!string.IsNullOrEmpty(idfa))
@@ -64,7 +67,7 @@ namespace Immutable.Audience.Unity.Mobile
             // Gated on AUDIENCE_MOBILE_ATTRIBUTION so a build that disables
             // GAID at compile time can't read a stale cache file written by
             // a previous install where the define was on.
-            if (!string.IsNullOrEmpty(persistentDataPath))
+            if (includeAdIds && !string.IsNullOrEmpty(persistentDataPath))
             {
                 var info = GAIDBridge.GetCached(persistentDataPath!);
                 if (info.HasValue)

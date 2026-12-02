@@ -28,6 +28,7 @@ namespace Immutable.Audience.Tests
         private int _referrerCalls;
         private int _attStatusCalls;
         private int _idfaCalls;
+        private readonly List<bool> _includeAdIdsArgs = new List<bool>();
 
         [SetUp]
         public void SetUp()
@@ -35,6 +36,7 @@ namespace Immutable.Audience.Tests
             _testDir = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
             Directory.CreateDirectory(_testDir);
             _contextCalls = _skanCalls = _referrerCalls = _attStatusCalls = _idfaCalls = 0;
+            _includeAdIdsArgs.Clear();
         }
 
         [TearDown]
@@ -110,19 +112,24 @@ namespace Immutable.Audience.Tests
         }
 
         // The last launch saw ATT "denied", so this launch also reports a status change.
-        private void WireProviders()
+        // honourFlag models the Unity layer: below Full the context provider returns the ATT
+        // status only. With it off the provider returns every id whatever the flag says, to
+        // show Core does not rely on that.
+        private void WireProviders(bool honourFlag = true)
         {
             ImmutableAudience.MobileAttributionProvider = () => { _skanCalls++; return true; };
-            ImmutableAudience.MobileAttributionContextProvider = () =>
+            ImmutableAudience.MobileAttributionContextProvider = includeAdIds =>
             {
                 _contextCalls++;
-                return new Dictionary<string, object>
+                _includeAdIdsArgs.Add(includeAdIds);
+                var context = new Dictionary<string, object> { ["att_status"] = "authorized" };
+                if (includeAdIds || !honourFlag)
                 {
-                    ["att_status"] = "authorized",
-                    ["idfa"] = Idfa,
-                    ["gaid"] = Gaid,
-                    ["gaid_limit_ad_tracking"] = false,
-                };
+                    context["idfa"] = Idfa;
+                    context["gaid"] = Gaid;
+                    context["gaid_limit_ad_tracking"] = false;
+                }
+                return context;
             };
             ImmutableAudience.MobileInstallReferrerProvider = () => { _referrerCalls++; return Referrer; };
             ImmutableAudience.MobileATTStatusProvider = () => { _attStatusCalls++; return 3; };
@@ -170,14 +177,15 @@ namespace Immutable.Audience.Tests
             var launch = Named(events, "game_launch").Single();
             var statusChange = Named(events, "tracking_authorization_changed").Single();
 
-            // State, not identifiers: sent at Anonymous and Full.
+            // The ATT status is state, not an identifier: sent at Anonymous and Full.
             Assert.AreEqual("authorized", Props(launch)["att_status"]);
-            Assert.AreEqual(false, Props(launch)["gaid_limit_ad_tracking"]);
             Assert.AreEqual("authorized", Props(statusChange)["new_status"]);
 
-            // Identifiers: Full only. Scanning the raw text catches a value that
-            // leaks under a different key or event, not just the two known keys.
+            // Ad ids: Full only. The limit flag comes from the same lookup as the
+            // advertising id, so it is Full only too. Scanning the raw text catches a
+            // value that leaks under a different key or event, not just the known keys.
             var raw = QueuedText();
+            Assert.AreEqual(canIdentify, Props(launch).ContainsKey("gaid_limit_ad_tracking"));
             Assert.AreEqual(canIdentify, Props(launch).ContainsKey("idfa"));
             Assert.AreEqual(canIdentify, Props(launch).ContainsKey("gaid"));
             Assert.AreEqual(canIdentify, Props(statusChange).ContainsKey("idfa"));
@@ -191,17 +199,16 @@ namespace Immutable.Audience.Tests
                 e => (string)e["consentLevel"] == level.ToLowercaseString()));
         }
 
-        // Records today's behaviour, which the README states: below Full the SDK still
-        // reads the ad ids and fetches the referrer, then drops them before sending.
-        // When that changes, update the README and this test together.
+        // The README states this: below Full the SDK reads the ATT status and registers
+        // SKAdNetwork, and nothing else. No ad id is read and no fetch is started.
         [Test]
-        public void Init_AtAnonymous_StillRunsEveryProvider_ButSendsNoAdIds()
+        public void Init_AtAnonymous_ReadsOnlyTheAttStatus_AndStartsNoAdIdLookup()
         {
             WireProviders();
             ImmutableAudience.Init(MakeConfig(ConsentLevel.Anonymous, attribution: true));
 
-            Assert.AreEqual(1, _contextCalls, "attribution context (IDFA, GAID) is read");
-            Assert.AreEqual(1, _referrerCalls, "install referrer is fetched");
+            CollectionAssert.AreEqual(new[] { false }, _includeAdIdsArgs, "the context provider is told to read no ad id");
+            Assert.AreEqual(0, _referrerCalls, "install referrer fetch is not started");
             Assert.AreEqual(1, _skanCalls);
             Assert.AreEqual(1, _attStatusCalls);
             Assert.AreEqual(0, _idfaCalls, "the status change event does not ask for the IDFA below Full");
@@ -210,6 +217,87 @@ namespace Immutable.Audience.Tests
             Assert.IsFalse(raw.Contains(Idfa));
             Assert.IsFalse(raw.Contains(Gaid));
             Assert.IsFalse(raw.Contains(Referrer));
+        }
+
+        [Test]
+        public void Init_AtFull_TellsTheContextProviderToReadAdIds_AndFetchesTheReferrer()
+        {
+            WireProviders();
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Full, attribution: true));
+
+            CollectionAssert.AreEqual(new[] { true }, _includeAdIdsArgs);
+            Assert.AreEqual(1, _referrerCalls);
+            Assert.AreEqual(1, _idfaCalls, "the status change event reads the IDFA at Full");
+        }
+
+        // A provider that ignores the flag still cannot get an id past Core below Full.
+        [Test]
+        public void Init_AtAnonymous_StripsAdIds_EvenWhenTheProviderIgnoresTheFlag()
+        {
+            WireProviders(honourFlag: false);
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Anonymous, attribution: true));
+
+            var launch = Named(QueuedEvents(), "game_launch").Single();
+            Assert.AreEqual("authorized", Props(launch)["att_status"]);
+            Assert.IsFalse(Props(launch).ContainsKey("idfa"));
+            Assert.IsFalse(Props(launch).ContainsKey("gaid"));
+            var raw = QueuedText();
+            Assert.IsFalse(raw.Contains(Idfa));
+            Assert.IsFalse(raw.Contains(Gaid));
+        }
+
+        // Consent can drop between Init reading the ids at Full and the launch event being
+        // captured. The level stamped at capture decides, so the ids are stripped from
+        // that event. Only the event being captured is touched, never one already queued.
+        [Test]
+        public void ALaunchCapturedAfterTheConsentDrops_CarriesNoAdIds()
+        {
+            var downgraded = false;
+            WireProviders();
+            ImmutableAudience.MobileAttributionContextProvider = includeAdIds =>
+            {
+                _includeAdIdsArgs.Add(includeAdIds);
+                if (!downgraded)
+                {
+                    downgraded = true;
+                    ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+                }
+                return new Dictionary<string, object> { ["att_status"] = "authorized", ["idfa"] = Idfa, ["gaid"] = Gaid };
+            };
+
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Full, attribution: true));
+
+            var launch = Named(QueuedEvents(), "game_launch").Single();
+            Assert.AreEqual("anonymous", launch["consentLevel"]);
+            Assert.IsFalse(Props(launch).ContainsKey("idfa"));
+            Assert.IsFalse(Props(launch).ContainsKey("gaid"));
+            Assert.AreEqual("authorized", Props(launch)["att_status"]);
+        }
+
+        // The launch is judged by the level Init read at: a launch read at Anonymous does not
+        // gain ad ids because consent rose before the event was captured.
+        [Test]
+        public void ALaunchReadAtAnonymous_CarriesNoAdIds_EvenIfConsentRisesBeforeCapture()
+        {
+            var raised = false;
+            WireProviders();
+            ImmutableAudience.MobileAttributionContextProvider = includeAdIds =>
+            {
+                _includeAdIdsArgs.Add(includeAdIds);
+                if (!raised)
+                {
+                    raised = true;
+                    ImmutableAudience.SetConsent(ConsentLevel.Full);
+                }
+                return new Dictionary<string, object> { ["att_status"] = "authorized", ["idfa"] = Idfa, ["gaid"] = Gaid };
+            };
+
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Anonymous, attribution: true));
+
+            var launch = Named(QueuedEvents(), "game_launch").Single();
+            Assert.AreEqual("full", launch["consentLevel"]);
+            Assert.IsFalse(Props(launch).ContainsKey("idfa"));
+            Assert.IsFalse(Props(launch).ContainsKey("gaid"));
         }
 
         [TestCase(ConsentLevel.None)]

@@ -90,10 +90,29 @@ namespace Immutable.Audience.Tests
             ATTBridge.GetStatusImpl = () => 3;
             ATTBridge.GetIDFAImpl = () => "11111111-2222-3333-4444-555555555555";
 
-            var ctx = AttributionContext.Capture();
+            var ctx = AttributionContext.Capture(includeAdIds: true);
 
             Assert.AreEqual("authorized", ctx["att_status"]);
             Assert.AreEqual("11111111-2222-3333-4444-555555555555", ctx["idfa"]);
+        }
+
+        // Below Full consent the IDFA must never be read, even when ATT is authorized.
+        [Test]
+        public void Capture_WithoutAdIds_ReadsTheStatusButNeverTheIdfa()
+        {
+            ATTBridge.GetStatusImpl = () => 3;
+            var idfaReads = 0;
+            ATTBridge.GetIDFAImpl = () =>
+            {
+                idfaReads++;
+                return "11111111-2222-3333-4444-555555555555";
+            };
+
+            var ctx = AttributionContext.Capture(includeAdIds: false);
+
+            Assert.AreEqual("authorized", ctx["att_status"]);
+            Assert.IsFalse(ctx.ContainsKey("idfa"));
+            Assert.AreEqual(0, idfaReads, "the native IDFA read must not run");
         }
 
         [Test]
@@ -105,7 +124,7 @@ namespace Immutable.Audience.Tests
             ATTBridge.GetIDFAImpl = () =>
                 throw new InvalidOperationException("must not be called");
 
-            var ctx = AttributionContext.Capture();
+            var ctx = AttributionContext.Capture(includeAdIds: true);
 
             Assert.AreEqual("denied", ctx["att_status"]);
             Assert.IsFalse(ctx.ContainsKey("idfa"),
@@ -119,7 +138,7 @@ namespace Immutable.Audience.Tests
             ATTBridge.GetIDFAImpl = () =>
                 throw new InvalidOperationException("must not be called");
 
-            var ctx = AttributionContext.Capture();
+            var ctx = AttributionContext.Capture(includeAdIds: true);
 
             Assert.AreEqual("notDetermined", ctx["att_status"]);
             Assert.IsFalse(ctx.ContainsKey("idfa"));
@@ -132,7 +151,7 @@ namespace Immutable.Audience.Tests
             ATTBridge.GetIDFAImpl = () =>
                 throw new InvalidOperationException("must not be called");
 
-            var ctx = AttributionContext.Capture();
+            var ctx = AttributionContext.Capture(includeAdIds: true);
 
             Assert.AreEqual("restricted", ctx["att_status"]);
             Assert.IsFalse(ctx.ContainsKey("idfa"));
@@ -146,7 +165,7 @@ namespace Immutable.Audience.Tests
             ATTBridge.GetStatusImpl = () => 3;
             ATTBridge.GetIDFAImpl = () => null;
 
-            var ctx = AttributionContext.Capture();
+            var ctx = AttributionContext.Capture(includeAdIds: true);
 
             Assert.AreEqual("authorized", ctx["att_status"]);
             Assert.IsFalse(ctx.ContainsKey("idfa"));

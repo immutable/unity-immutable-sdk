@@ -5,24 +5,27 @@ using System.IO;
 
 namespace Immutable.Audience
 {
-    // The ids the Unity layer caches for the next launch. Deleted at consent None.
+    // The ids the Unity layer caches for the next launch. They exist only at Full consent:
+    // below it nothing is fetched, and leaving Full deletes them.
     internal static class CachedAdIds
     {
-        // The fetch workers finish after Init, so one can complete after a withdrawal.
+        // The fetch workers finish after Init, so one can complete after a downgrade.
         // Delete and the write share this gate and the saved level is read inside it,
         // so whichever runs second sees the other: a late write is skipped, or
         // deleted right after. SetConsent saves the level before it deletes.
         private static readonly object Gate = new object();
 
-        // install_referrer_sent stays: deleting it would send install_referrer_received
-        // again after the next consent.
-        internal static void Delete(string persistentDataPath)
+        // Called with the level the player moved to, which is below Full. The ATT status
+        // is not an advertising id and stays until None. install_referrer_sent stays:
+        // deleting it would send install_referrer_received again after the next consent.
+        internal static void DeleteForLevel(string persistentDataPath, ConsentLevel level)
         {
             lock (Gate)
             {
                 TryDelete(AudiencePaths.GAIDFile(persistentDataPath));
                 TryDelete(AudiencePaths.InstallReferrerFile(persistentDataPath));
-                TryDelete(AudiencePaths.AttStatusFile(persistentDataPath));
+                if (level == ConsentLevel.None)
+                    TryDelete(AudiencePaths.AttStatusFile(persistentDataPath));
             }
         }
 
@@ -30,7 +33,8 @@ namespace Immutable.Audience
         {
             lock (Gate)
             {
-                if (ConsentStore.Load(persistentDataPath) == ConsentLevel.None) return;
+                var saved = ConsentStore.Load(persistentDataPath);
+                if (saved.HasValue && !saved.Value.CanIdentify()) return;
                 write();
             }
         }

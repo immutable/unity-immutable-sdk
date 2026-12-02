@@ -77,6 +77,11 @@ namespace Immutable.Audience
         /// Studios who set neither run no attribution code and ship
         /// <c>NSPrivacyTracking = false</c>.
         ///
+        /// Consent is a third gate. The ATT status and SKAdNetwork registration
+        /// need <see cref="ConsentLevel.Anonymous"/>. The IDFA, the Android
+        /// advertising id and the install referrer are read and fetched only at
+        /// <see cref="ConsentLevel.Full"/>.
+        ///
         /// The Android AD_ID permission does not depend on the define. It
         /// comes from the studio adding <c>play-services-ads-identifier</c>,
         /// which the Android advertising id also needs.
