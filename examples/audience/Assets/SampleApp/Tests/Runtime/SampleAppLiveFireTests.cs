@@ -777,6 +777,52 @@ namespace Immutable.Audience.Samples.SampleApp.Tests
                 StringAssert.DoesNotContain(label, row, "the label text must not be sent");
         }
 
+        // The extra scene comes from the build, not from code, and holds a
+        // button of its own. A click in it names that scene, where the Load
+        // Scene button that opened it still names SampleApp.
+        [UnityTest]
+        public IEnumerator ButtonClicks_AButtonInTheExtraScene_NamesThatScene()
+        {
+            const string extraScene = "SampleAppExtraScene";
+            yield return LoadAndInit(configure: root =>
+                root.Q<Toggle>(SampleAppUi.Setup.AutocaptureButtonClicks).value = true);
+            yield return null;
+
+            // Click() runs the button's handler, which loads the scene. The click
+            // event is what the SDK sees.
+            var loadScene = _root!.Q<Button>(SampleAppUi.Buttons.LoadScene);
+            loadScene.Click();
+            loadScene.ClickLikeAPlayer();
+            yield return SampleAppTestHelpers.WaitForCondition(
+                () => SampleAppTestHelpers.DescribeLogEntries(_root).Contains("Autocaptured scene_loaded"),
+                5f, $"{extraScene} to load and the SDK to see it");
+            yield return null;
+
+            Button? extraButton = null;
+            yield return SampleAppTestHelpers.WaitForCondition(() =>
+            {
+                var scene = SceneManager.GetSceneByName(extraScene);
+                if (!scene.isLoaded) return false;
+                foreach (var root in scene.GetRootGameObjects())
+                {
+                    var document = root.GetComponentInChildren<UIDocument>(true);
+                    extraButton = document != null ? document.rootVisualElement?.Q<Button>(SampleAppUi.Buttons.ExtraScene) : null;
+                    if (extraButton != null) return true;
+                }
+                return false;
+            }, 5f, "the button in the extra scene");
+            extraButton!.ClickLikeAPlayer();
+
+            yield return SampleAppTestHelpers.WaitForCondition(
+                () => SampleAppTestHelpers.DescribeLogEntries(_root).Contains("element_id=" + SampleAppUi.Buttons.ExtraScene),
+                5f, "an SDK debug row for the click in the extra scene");
+            var rows = SampleAppTestHelpers.DescribeLogEntries(_root).Split(new[] { " | " }, StringSplitOptions.None);
+            StringAssert.Contains("scene_name=" + extraScene,
+                rows.First(r => r.Contains("element_id=" + SampleAppUi.Buttons.ExtraScene)));
+            StringAssert.Contains("scene_name=" + SampleAppUi.SceneName,
+                rows.First(r => r.Contains("element_id=" + SampleAppUi.Buttons.LoadScene)));
+        }
+
         [UnityTest]
         public IEnumerator ButtonClicks_LeftAtTheirDefault_SendNothing()
         {

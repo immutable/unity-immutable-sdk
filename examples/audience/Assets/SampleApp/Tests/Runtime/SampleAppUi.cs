@@ -58,6 +58,8 @@ namespace Immutable.Audience.Samples.SampleApp.Tests
             internal const string ConsentFull = "btn-consent-full";
             internal const string CustomEvent = "btn-custom-event";
             internal const string LoadScene = "btn-load-scene";
+            // Lives in SampleAppExtraScene, not in the main document. Mirrors ExtraSceneUi.ButtonName.
+            internal const string ExtraScene = "btn-extra-scene";
             internal const string Identify = "btn-identify";
             internal const string IdentifyTraits = "btn-identify-traits";
             internal const string Alias = "btn-alias";

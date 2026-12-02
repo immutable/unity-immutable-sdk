@@ -157,8 +157,9 @@ namespace Immutable.Audience.Samples.SampleApp
             return Json.Serialize(echo, 2);
         });
 
-        // Loads or unloads an empty extra scene additively, to trigger a scene
-        // load without leaving the sample. The load callback fires next frame.
+        // Loads or unloads an extra scene additively, to trigger a scene load
+        // without leaving the sample. The scene holds one button of its own
+        // (ExtraSceneUi). The load callback fires next frame.
         private const string ExtraSceneName = "SampleAppExtraScene";
         private bool _extraSceneLoaded;
 
