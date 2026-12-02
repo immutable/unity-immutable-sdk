@@ -117,6 +117,34 @@ namespace Immutable.Audience.Tests
             StringAssert.Contains("\"element_type\":\"button\"", blob);
             StringAssert.DoesNotContain("button_text", blob);
             StringAssert.DoesNotContain("label", blob);
+            StringAssert.DoesNotContain("scene_name", blob);
+        }
+
+        [Test]
+        public void OnButtonClicked_WithAScene_SendsItsNameSoARepeatedButtonNameIsTold()
+        {
+            ImmutableAudience.Init(MakeConfig());
+
+            ImmutableAudience.OnButtonClicked("BackButton", "button", "Settings");
+            ImmutableAudience.OnButtonClicked("BackButton", "button", "Shop");
+
+            var blobs = Clicks();
+            Assert.AreEqual(2, blobs.Count);
+            Assert.AreEqual(1, blobs.Count(b => b.Contains("\"scene_name\":\"Settings\"")));
+            Assert.AreEqual(1, blobs.Count(b => b.Contains("\"scene_name\":\"Shop\"")));
+        }
+
+        [TestCase(null)]
+        [TestCase("")]
+        public void OnButtonClicked_WithNoScene_LeavesThePropertyOutAndStillSends(string scene)
+        {
+            ImmutableAudience.Init(MakeConfig());
+
+            ImmutableAudience.OnButtonClicked("PlayButton", "button", scene);
+
+            var blob = Clicks().Single();
+            StringAssert.Contains("PlayButton", blob);
+            StringAssert.DoesNotContain("scene_name", blob);
         }
 
         [Test]

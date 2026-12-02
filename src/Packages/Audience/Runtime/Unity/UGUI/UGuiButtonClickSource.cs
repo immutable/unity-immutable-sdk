@@ -56,7 +56,10 @@ namespace Immutable.Audience.Unity.UGUI
         private void Hook(Button button)
         {
             if (button == null || _hooked.ContainsKey(button)) return;
-            UnityAction listener = () => ButtonClickCapture.Report(button != null ? button.gameObject.name : null);
+            UnityAction listener = () =>
+            {
+                if (button != null) ButtonClickCapture.Report(button.gameObject.name, button.gameObject);
+            };
             button.onClick.AddListener(listener);
             _hooked.Add(button, listener);
         }

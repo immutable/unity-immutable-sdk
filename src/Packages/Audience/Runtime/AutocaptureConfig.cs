@@ -83,15 +83,23 @@ namespace Immutable.Audience
         /// Sends a <c>button_clicked</c> event when a player presses a Unity UI
         /// button (<c>UnityEngine.UI.Button</c>) or a UI Toolkit
         /// <c>Button</c>, with <c>element_id</c> (the button's GameObject or
-        /// <c>VisualElement</c> name) and <c>element_type</c> (always
-        /// <c>button</c>). Needs <see cref="ConsentLevel.Anonymous"/>. <b>Off by
+        /// <c>VisualElement</c> name), <c>element_type</c> (always
+        /// <c>button</c>) and <c>scene_name</c> (the scene the button is in).
+        /// Needs <see cref="ConsentLevel.Anonymous"/>. <b>Off by
         /// default</b>: set <see cref="AutocaptureGroupConfig.Enabled"/> to
         /// <c>true</c> to switch it on. At most 50 events per session.
         /// </summary>
         /// <remarks>
-        /// The label text is never sent, only the name, so button names can
-        /// reveal unreleased content (<c>BuyDragonSwordButton</c>): name buttons
-        /// accordingly, or leave the group off. A UI Toolkit button with no
+        /// Name your buttons: a generic name such as <c>Button (1)</c> says
+        /// nothing, and the scene only helps tell apart names that repeat across
+        /// screens, like <c>Back</c>. The label text is never sent, only the name,
+        /// so button names can reveal unreleased content
+        /// (<c>BuyDragonSwordButton</c>): name buttons accordingly, or leave the
+        /// group off. A button in a canvas or document kept with
+        /// <c>DontDestroyOnLoad</c> reports the active scene, and
+        /// <c>scene_name</c> is left out if that has no name. A UI Toolkit
+        /// document added after the SDK started also reports the active scene
+        /// until the next scene load. A UI Toolkit button with no
         /// <c>name</c> is skipped, because its click would say nothing about
         /// which button it was. UI Toolkit covers every button on a hooked
         /// panel, including ones added later, and keyboard or gamepad presses.

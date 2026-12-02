@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -9,6 +10,7 @@ using Immutable.Audience.Unity;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.TestTools;
 using UnityEngine.UI;
 
 namespace Immutable.Audience.Tests
@@ -22,6 +24,7 @@ namespace Immutable.Audience.Tests
 
         private string _testDir;
         private GameObject _canvas;
+        private Scene _extraScene;
 
         [SetUp]
         public void SetUp()
@@ -39,6 +42,13 @@ namespace Immutable.Audience.Tests
             Identity.Reset(_testDir);
             if (_canvas != null) Object.DestroyImmediate(_canvas);
             if (Directory.Exists(_testDir)) Directory.Delete(_testDir, recursive: true);
+        }
+
+        [UnityTearDown]
+        public IEnumerator UnloadTheExtraScene()
+        {
+            if (_extraScene.IsValid() && _extraScene.isLoaded) yield return SceneManager.UnloadSceneAsync(_extraScene);
+            _extraScene = default;
         }
 
         private class KeepOnDisk : HttpMessageHandler
@@ -100,6 +110,39 @@ namespace Immutable.Audience.Tests
             StringAssert.Contains("\"element_type\":\"button\"", blob);
             StringAssert.DoesNotContain(Label, blob);
             StringAssert.DoesNotContain("secret", blob);
+            StringAssert.Contains($"\"scene_name\":\"{SceneManager.GetActiveScene().name}\"", blob);
+        }
+
+        // A screen loaded on top of another has its own name, which is not the active scene's.
+        [Test]
+        public void Click_OnAButtonInAnAdditiveScene_SendsThatScenesName()
+        {
+            _extraScene = SceneManager.CreateScene("AdditiveButtons");
+            SceneManager.MoveGameObjectToScene(_canvas, _extraScene);
+            var button = MakeButton("BackButton");
+            Init();
+
+            button.onClick.Invoke();
+
+            var blob = Clicks().Single();
+            StringAssert.Contains("\"scene_name\":\"AdditiveButtons\"", blob);
+            StringAssert.DoesNotContain(SceneManager.GetActiveScene().name + "\"", blob);
+        }
+
+        // A canvas kept across scenes sits in a pseudo-scene named DontDestroyOnLoad, which says nothing.
+        [Test]
+        public void Click_OnAButtonKeptWithDontDestroyOnLoad_SendsTheActiveScenesNameInstead()
+        {
+            Object.DontDestroyOnLoad(_canvas);
+            var button = MakeButton("HudButton");
+            Assert.AreEqual("DontDestroyOnLoad", button.gameObject.scene.name, "precondition");
+            Init();
+
+            button.onClick.Invoke();
+
+            var blob = Clicks().Single();
+            StringAssert.Contains($"\"scene_name\":\"{SceneManager.GetActiveScene().name}\"", blob);
+            StringAssert.DoesNotContain("DontDestroyOnLoad", blob);
         }
 
         [Test]

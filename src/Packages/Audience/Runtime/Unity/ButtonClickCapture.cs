@@ -23,6 +23,8 @@ namespace Immutable.Audience.Unity
     [Preserve]
     internal static class ButtonClickCapture
     {
+        private const string DontDestroyOnLoadSceneName = "DontDestroyOnLoad";
+
         private static readonly List<IButtonClickSource> Sources = new List<IButtonClickSource>();
         private static volatile bool _active;
         // Start was requested off the main thread before a context to post to existed.
@@ -77,11 +79,21 @@ namespace Immutable.Audience.Unity
         }
 
         // A click with no name is dropped by the core. The label text is never read.
-        internal static void Report(string? elementId)
+        // The owner is the button's GameObject, which says which scene it is on.
+        internal static void Report(string? elementId, GameObject? owner)
         {
             if (!_active) return;
-            try { ImmutableAudience.OnButtonClicked(elementId, AutocaptureGroups.ButtonElementType); }
+            try { ImmutableAudience.OnButtonClicked(elementId, AutocaptureGroups.ButtonElementType, SceneNameOf(owner)); }
             catch (Exception ex) { Log.Warn(AudienceLogs.ButtonHookThrew(ex)); }
+        }
+
+        // Objects kept with DontDestroyOnLoad sit in a pseudo-scene of that name,
+        // which says nothing about the screen, so they report the active scene.
+        private static string? SceneNameOf(GameObject? owner)
+        {
+            var scene = owner != null ? owner.scene : default;
+            if (!scene.IsValid() || scene.name == DontDestroyOnLoadSceneName) scene = SceneManager.GetActiveScene();
+            return string.IsNullOrEmpty(scene.name) ? null : scene.name;
         }
 
         private static void StartOnMainThread()

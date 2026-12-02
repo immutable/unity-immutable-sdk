@@ -751,7 +751,7 @@ namespace Immutable.Audience.Samples.SampleApp.Tests
         // Button clicks are off by default, so the test switches the group on.
         // The click is a real ClickEvent through the panel. A tab button is
         // used because it changes nothing but the visible panel. The event
-        // carries the button's name and never its label.
+        // carries the button's name and its scene, and never its label.
         [UnityTest]
         public IEnumerator ButtonClicks_AClickIsCapturedByNameAndNeverByLabel()
         {
@@ -772,6 +772,7 @@ namespace Immutable.Audience.Samples.SampleApp.Tests
             StringAssert.Contains("element_type=button", log);
             var row = log.Split(new[] { " | " }, StringSplitOptions.None)
                 .First(r => r.Contains("Autocaptured button_clicked"));
+            StringAssert.Contains("scene_name=" + SampleAppUi.SceneName, row);
             foreach (var label in labels)
                 StringAssert.DoesNotContain(label, row, "the label text must not be sent");
         }

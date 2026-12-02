@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
 using UnityEngine.UIElements;
 
@@ -22,6 +23,7 @@ namespace Immutable.Audience.Tests
 
         private string _testDir;
         private PanelSettings _panel;
+        private Scene _extraScene;
         private readonly List<GameObject> _objects = new List<GameObject>();
 
         [SetUp]
@@ -42,6 +44,13 @@ namespace Immutable.Audience.Tests
             _objects.Clear();
             if (_panel != null) Object.DestroyImmediate(_panel);
             if (Directory.Exists(_testDir)) Directory.Delete(_testDir, recursive: true);
+        }
+
+        [UnityTearDown]
+        public IEnumerator UnloadTheExtraScene()
+        {
+            if (_extraScene.IsValid() && _extraScene.isLoaded) yield return SceneManager.UnloadSceneAsync(_extraScene);
+            _extraScene = default;
         }
 
         private class KeepOnDisk : HttpMessageHandler
@@ -66,10 +75,11 @@ namespace Immutable.Audience.Tests
             ImmutableAudience.Init(config);
         }
 
-        private VisualElement MakeDocument()
+        private VisualElement MakeDocument(System.Action<GameObject> place = null)
         {
             var go = new GameObject("Ui", typeof(UIDocument));
             _objects.Add(go);
+            place?.Invoke(go);
             var document = go.GetComponent<UIDocument>();
             document.panelSettings = _panel;
             return document.rootVisualElement;
@@ -126,6 +136,41 @@ namespace Immutable.Audience.Tests
             StringAssert.Contains("\"element_type\":\"button\"", blob);
             StringAssert.DoesNotContain(Label, blob);
             StringAssert.DoesNotContain("secret", blob);
+            StringAssert.Contains($"\"scene_name\":\"{SceneManager.GetActiveScene().name}\"", blob);
+        }
+
+        // A screen loaded on top of another has its own name, which is not the active scene's.
+        [UnityTest]
+        public IEnumerator Click_OnAButtonInADocumentInAnAdditiveScene_SendsThatScenesName()
+        {
+            _extraScene = SceneManager.CreateScene("AdditiveUi");
+            var root = MakeDocument(go => SceneManager.MoveGameObjectToScene(go, _extraScene));
+            var button = MakeButton(root, "BackButton");
+            yield return null;
+            Init();
+
+            Click(button);
+
+            var blob = Clicks().Single();
+            StringAssert.Contains("\"scene_name\":\"AdditiveUi\"", blob);
+            StringAssert.DoesNotContain(SceneManager.GetActiveScene().name + "\"", blob);
+        }
+
+        // A document kept across scenes sits in a pseudo-scene named DontDestroyOnLoad, which says nothing.
+        [UnityTest]
+        public IEnumerator Click_OnAButtonInADocumentKeptWithDontDestroyOnLoad_SendsTheActiveScenesNameInstead()
+        {
+            var root = MakeDocument(go => Object.DontDestroyOnLoad(go));
+            var button = MakeButton(root, "HudButton");
+            Assert.AreEqual("DontDestroyOnLoad", _objects[0].scene.name, "precondition");
+            yield return null;
+            Init();
+
+            Click(button);
+
+            var blob = Clicks().Single();
+            StringAssert.Contains($"\"scene_name\":\"{SceneManager.GetActiveScene().name}\"", blob);
+            StringAssert.DoesNotContain("DontDestroyOnLoad", blob);
         }
 
         [UnityTest]

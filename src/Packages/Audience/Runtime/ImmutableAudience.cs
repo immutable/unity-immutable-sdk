@@ -395,15 +395,18 @@ namespace Immutable.Audience
 
         // Button hook for the Unity layer. A click with no name says nothing
         // about which button it was, so it is skipped and does not spend the cap.
-        internal static void OnButtonClicked(string? elementId, string elementType)
+        // The scene tells apart generic names such as Back that repeat across screens.
+        internal static void OnButtonClicked(string? elementId, string elementType, string? sceneName = null)
         {
             if (!_initialized || string.IsNullOrEmpty(elementId)) return;
 
-            TrackAutocapture(AutocaptureGroup.ButtonClicks, AutocaptureGroups.ButtonClicked, new Dictionary<string, object>
+            var properties = new Dictionary<string, object>
             {
                 ["element_id"] = elementId!,
                 ["element_type"] = elementType,
-            });
+            };
+            if (!string.IsNullOrEmpty(sceneName)) properties["scene_name"] = sceneName!;
+            TrackAutocapture(AutocaptureGroup.ButtonClicks, AutocaptureGroups.ButtonClicked, properties);
         }
 
         private static void StartButtonCapture()
