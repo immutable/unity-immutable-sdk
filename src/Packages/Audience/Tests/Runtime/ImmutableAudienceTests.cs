@@ -803,6 +803,38 @@ namespace Immutable.Audience.Tests
             Assert.IsTrue(contents.Any(c => c.Contains("\"purchase\"")));
         }
 
+        [Test]
+        public void Track_TypedMilestoneReached_SendsMilestoneNameNotName()
+        {
+            ImmutableAudience.Init(MakeConfig());
+
+            ImmutableAudience.Track(new MilestoneReached { Name = "tutorial_complete" });
+            ImmutableAudience.Shutdown();
+
+            var queueDir = AudiencePaths.QueueDir(_testDir);
+            var milestone = Directory.GetFiles(queueDir, "*.json")
+                .Select(File.ReadAllText)
+                .Where(c => c.Contains("\"milestone_reached\""))
+                .ToList();
+            Assert.AreEqual(1, milestone.Count);
+            Assert.That(milestone[0], Does.Contain("\"milestone_name\""));
+            Assert.That(milestone[0], Does.Not.Contain("\"name\""));
+        }
+
+        [Test]
+        public void Track_StringOverload_MilestoneReached_AcceptsNewAndLegacyKey()
+        {
+            ImmutableAudience.Init(MakeConfig());
+
+            Assert.DoesNotThrow(() => ImmutableAudience.Track("milestone_reached",
+                new Dictionary<string, object> { ["milestone_name"] = "tutorial_complete" }));
+            Assert.DoesNotThrow(() => ImmutableAudience.Track("milestone_reached",
+                new Dictionary<string, object> { ["name"] = "tutorial_complete" }));
+            Assert.Throws<ArgumentException>(() => ImmutableAudience.Track("milestone_reached"));
+            Assert.Throws<ArgumentException>(() => ImmutableAudience.Track("milestone_reached",
+                new Dictionary<string, object> { ["other"] = "x" }));
+        }
+
         // -----------------------------------------------------------------
         // Identity
         // -----------------------------------------------------------------

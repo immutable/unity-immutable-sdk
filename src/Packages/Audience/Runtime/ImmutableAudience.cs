@@ -581,11 +581,15 @@ namespace Immutable.Audience
             var missing = new List<string>();
             foreach (var key in required)
             {
-                if (properties == null || !properties.ContainsKey(key)) missing.Add(key);
+                if (properties == null || !(properties.ContainsKey(key) || HasLegacyKey(properties, key)))
+                    missing.Add(key);
             }
             if (missing.Count > 0)
                 throw new ArgumentException(AudienceLogs.TrackStringMissingRequiredProps(eventName, missing), nameof(properties));
         }
+
+        private static bool HasLegacyKey(Dictionary<string, object> properties, string key) =>
+            ReservedEvents.LegacyKeys.TryGetValue(key, out var legacy) && properties.ContainsKey(legacy);
 
         // Shared tail for both Track overloads, TrackSdkEvent and TrackFromSession.
         private static void EnqueueTrackedEvent(
