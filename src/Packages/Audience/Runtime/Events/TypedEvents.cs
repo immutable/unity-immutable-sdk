@@ -368,7 +368,8 @@ namespace Immutable.Audience
     {
         /// <summary>
         /// Required. The milestone identifier (for example,
-        /// <c>tutorial_complete</c>).
+        /// <c>tutorial_complete</c>). Sent as <c>milestone_name</c>, because a
+        /// bare <c>name</c> property is read as the player's name.
         /// </summary>
         public string? Name { get; set; }
 
@@ -383,7 +384,7 @@ namespace Immutable.Audience
 
             return new Dictionary<string, object>
             {
-                ["name"] = Name
+                ["milestone_name"] = Name
             };
         }
     }

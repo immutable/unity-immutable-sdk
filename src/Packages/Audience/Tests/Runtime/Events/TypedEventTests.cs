@@ -248,8 +248,34 @@ namespace Immutable.Audience.Tests
         {
             var props = new MilestoneReached { Name = "first_boss_defeated" }.ToProperties();
 
-            Assert.AreEqual("first_boss_defeated", props["name"]);
+            Assert.AreEqual("first_boss_defeated", props["milestone_name"]);
             Assert.AreEqual(1, props.Count);
+        }
+
+        // A bare "name" is read as the player's name by the backend.
+        [Test]
+        public void MilestoneReached_DoesNotSendBareName()
+        {
+            var props = new MilestoneReached { Name = "first_boss_defeated" }.ToProperties();
+
+            Assert.IsFalse(props.ContainsKey("name"));
+        }
+
+        [Test]
+        public void MilestoneReached_SatisfiesReservedEventsRequiredProperties()
+        {
+            var props = new MilestoneReached { Name = "first_boss_defeated" }.ToProperties();
+
+            Assert.That(props.Keys, Is.SupersetOf(ReservedEvents.RequiredProperties["milestone_reached"]));
+        }
+
+        [TestCase(null)]
+        [TestCase("")]
+        public void MilestoneReached_NullOrEmptyName_Throws(string name)
+        {
+            var ex = Assert.Throws<ArgumentException>(() => new MilestoneReached { Name = name }.ToProperties());
+
+            Assert.AreEqual("MilestoneReached.Name must not be null or empty", ex!.Message);
         }
 
         [Test]

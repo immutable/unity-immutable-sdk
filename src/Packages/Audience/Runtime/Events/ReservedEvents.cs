@@ -21,7 +21,15 @@ namespace Immutable.Audience
                 ["progression"] = new[] { "status" },
                 ["resource"] = new[] { "flow", "currency", "amount" },
                 ["achievement_unlocked"] = new[] { "achievement_id", "achievement_name" },
-                ["milestone_reached"] = new[] { "name" },
+                ["milestone_reached"] = new[] { "milestone_name" },
+            };
+
+        // Old keys the string overload still accepts so existing callers keep
+        // working; the backend renames them.
+        internal static readonly IReadOnlyDictionary<string, string> LegacyKeys =
+            new Dictionary<string, string>
+            {
+                ["milestone_name"] = "name",
             };
     }
 }
