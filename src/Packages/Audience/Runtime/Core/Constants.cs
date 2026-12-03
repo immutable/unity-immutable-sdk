@@ -22,7 +22,7 @@ namespace Immutable.Audience
         internal const string LaunchVersionKey = "version";
 
         internal const string LibraryName = "com.immutable.audience";
-        internal const string LibraryVersion = "0.7.3";
+        internal const string LibraryVersion = "0.8.0";
         internal const string Surface = "unity";
         internal const string ConsentSource = "UnitySDK";
 
