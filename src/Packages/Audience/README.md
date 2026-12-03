@@ -42,9 +42,41 @@ public static class Analytics
 
 Press Play; `ImmutableAudience.Initialized` returns `true` and `AnonymousId` becomes a non-null GUID. The SDK warns to the Unity Console with prefix `[ImmutableAudience]` only on errors.
 
+## Withdrawing consent
+
+`SetConsent(ConsentLevel.None)` deletes the anonymous ID, the device ID, and the cached Android advertising ID, install referrer and iOS ATT status. Moving from Full to Anonymous deletes the cached Android advertising ID and install referrer, since the SDK reads ad IDs only at Full. A fetch still running at that moment writes nothing. `Init` repeats the cleanup when the saved consent level is Anonymous or None, which also removes leftovers from older versions. Events already queued are not deleted.
+
 ## Install wizard
 
 The wizard opens by itself the first time a project loads the package without an `ImmutableAudience.Init` call in its scripts, once per user. To open it any time, use **Tools > Immutable > Audience > Install Wizard**. It checks your publishable key, sends one test message to the server, and gives you the `ImmutableAudience.Init` code for your consent level, either to copy or as a ready-made setup script. It also looks through your scripts and your own packages for an Init call and a leftover `TestMode`. It only reads your project. The one exception is **Create script for me**, which saves `Assets/AudienceSetup.cs` when you click it.
+
+## What the SDK sends
+
+What leaves the device depends on three switches.
+
+- **Consent:** `ConsentLevel.None`, `Anonymous` or `Full`.
+- **Define:** the `AUDIENCE_MOBILE_ATTRIBUTION` scripting define. Set it in Player Settings, or with the **Enable for iOS** and **Enable for Android** toggles on an `AudienceMobileBuildSettings` asset.
+- **Switch:** `AudienceConfig.EnableMobileAttribution` (default `false`).
+
+Windows, macOS and Linux send none of the mobile attribution data below.
+
+| Data | None | Anonymous | Full | Also needs |
+| --- | --- | --- | --- | --- |
+| Any event | not sent | sent with `anonymousId` and `deviceId` | also `userId` after `Identify` | |
+| `att_status` (iOS) on `game_launch` | no | yes | yes | define, switch |
+| `skan_registered` on the `game_launch` that registers SKAdNetwork, once (iOS) | no | yes | yes | define, switch |
+| `gaid_limit_ad_tracking` (Android) on `game_launch` | no | no | yes, from the second launch | define, switch, `play-services-ads-identifier` |
+| `idfa` (iOS) on `game_launch` | no | no | yes, if ATT is authorized | define, switch |
+| `gaid` (Android) on `game_launch` | no | no | yes, from the second launch, unless limit ad tracking is on | define, switch, `play-services-ads-identifier` |
+| `install_referrer_received` (Android), once per install | no | no | yes, usually from the second launch | define, switch |
+| `tracking_authorization_changed` (iOS), when the ATT status changes | no | yes, without `idfa` | yes, with `idfa` if ATT is authorized | define, switch |
+
+- **Events captured earlier are still sent.** The consent level is recorded when an event is captured. Events queued before `SetConsent(None)` keep that level and are still sent.
+- **`SetConsent(None)`** deletes the anonymous ID and the device ID.
+- **Below Full the SDK reads no ad ID.** At Anonymous it reads the ATT status and registers SKAdNetwork, and nothing else: no IDFA read, no Android advertising ID fetch (so no `gaid_limit_ad_tracking` either, which comes from the same call), no install referrer fetch. Ad IDs are read and fetched only at Full. The Android ones are saved in the SDK's `imtbl_audience` folder under `persistentDataPath` for the next launch, and are deleted when consent drops below Full.
+- **Ad IDs arrive from the next launch after consent is raised to Full.** `game_launch` and the ID lookups run once, at `Init`, so raising consent during a run adds no ad IDs until the next launch. On Android the advertising ID and the referrer are fetched at that launch and sent from the one after, because the fetch finishes after `game_launch`.
+- **`idfv` and `android_id` are no longer sent.** Earlier versions added them to every `game_launch` at Anonymous and Full.
+- **`RequestTrackingAuthorizationAsync`** shows Apple's prompt at any consent level, and whatever the switch. The SDK never calls it itself, and logs a warning when it is called in a state where it will not use the IDFA.
 
 ## Documentation
 

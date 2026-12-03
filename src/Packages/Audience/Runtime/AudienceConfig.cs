@@ -66,17 +66,25 @@ namespace Immutable.Audience
         /// ship:
         ///
         /// 1. Build-time: add <c>AUDIENCE_MOBILE_ATTRIBUTION</c> to Player
-        ///    Settings → Other Settings → Scripting Define Symbols. Controls
-        ///    the AD_ID Android manifest permission, the iOS Privacy Manifest
-        ///    variant (<c>NSPrivacyTracking</c>), and whether native
-        ///    attribution code is compiled into the binary.
+        ///    Settings → Other Settings → Scripting Define Symbols, or use the
+        ///    toggles on an <c>AudienceMobileBuildSettings</c> asset. Controls
+        ///    whether the attribution code is compiled in and wired, and the
+        ///    iOS Privacy Manifest variant (<c>NSPrivacyTracking</c>).
         ///
         /// 2. Runtime: this flag. Controls whether attribution data is
-        ///    collected at runtime. Without the define, this setter is a
-        ///    no-op.
+        ///    collected at runtime. Without the define, it has no effect.
         ///
-        /// Studios who set neither ship a clean binary: no AD_ID permission,
-        /// no native attribution code, <c>NSPrivacyTracking = false</c>.
+        /// Studios who set neither run no attribution code and ship
+        /// <c>NSPrivacyTracking = false</c>.
+        ///
+        /// Consent is a third gate. The ATT status and SKAdNetwork registration
+        /// need <see cref="ConsentLevel.Anonymous"/>. The IDFA, the Android
+        /// advertising id and the install referrer are read and fetched only at
+        /// <see cref="ConsentLevel.Full"/>.
+        ///
+        /// The Android AD_ID permission does not depend on the define. It
+        /// comes from the studio adding <c>play-services-ads-identifier</c>,
+        /// which the Android advertising id also needs.
         /// </remarks>
         public bool EnableMobileAttribution { get; set; } = false;
 

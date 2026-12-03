@@ -73,20 +73,19 @@ namespace Immutable.Audience.Unity
 
 #if UNITY_IOS && !UNITY_EDITOR && AUDIENCE_MOBILE_ATTRIBUTION
             ImmutableAudience.MobileAttributionProvider = () => SkanRegistration.RegisterIfFirstLaunch();
-            ImmutableAudience.MobileAttributionContextProvider = () => AttributionContext.Capture();
+            ImmutableAudience.MobileAttributionContextProvider = includeAdIds => AttributionContext.Capture(includeAdIds);
             ImmutableAudience.TrackingAuthorizationRequestProvider = () => ATTBridge.RequestAsync();
             ImmutableAudience.MobileATTStatusProvider = () => ATTBridge.GetStatus();
             ImmutableAudience.MobileIDFAProvider = () => ATTBridge.GetIDFA();
 #endif
 
-#if UNITY_ANDROID && !UNITY_EDITOR
+#if UNITY_ANDROID && !UNITY_EDITOR && AUDIENCE_MOBILE_ATTRIBUTION
+            // Gated on the define so a build that disables attribution at
+            // compile time can't read a stale cache file left over from a prior
+            // install where the define was on. The referrer fetch is a no-op
+            // without the define, so only a stale cache could be read.
             ImmutableAudience.MobileInstallReferrerProvider = ProvideInstallReferrer;
-#if AUDIENCE_MOBILE_ATTRIBUTION
-            // Gated on the define so a build that disables GAID at compile
-            // time can't read a stale cache file left over from a prior
-            // install where the define was on.
             ImmutableAudience.MobileAttributionContextProvider = ProvideAndroidAttributionContext;
-#endif
 #endif
 
             UnityLifecycleBridge.EnsureExists();
@@ -123,19 +122,19 @@ namespace Immutable.Audience.Unity
         }
 
 #if UNITY_ANDROID && !UNITY_EDITOR && AUDIENCE_MOBILE_ATTRIBUTION
-        // Kicks off a background GAID fetch for the next launch (Google
+        // At Full, kicks off a background GAID fetch for the next launch (Google
         // requires getAdvertisingIdInfo run off the main thread) and returns
         // whatever was cached by the previous launch. First launch returns
-        // an empty dict; launch #2+ ships gaid + gaidLimitAdTracking.
-        // Exceptions propagate to ImmutableAudience.Init's
-        // MobileAttributionContextProviderThrew handler.
-        private static IReadOnlyDictionary<string, object>? ProvideAndroidAttributionContext()
+        // an empty dict; launch #2+ ships gaid + gaidLimitAdTracking. Below Full
+        // it starts no fetch and reads no cache. Exceptions propagate to
+        // ImmutableAudience.Init's MobileAttributionContextProviderThrew handler.
+        private static IReadOnlyDictionary<string, object>? ProvideAndroidAttributionContext(bool includeAdIds)
         {
             var path = _persistentDataPath;
-            if (string.IsNullOrEmpty(path)) return AttributionContext.Capture();
+            if (!includeAdIds || string.IsNullOrEmpty(path)) return AttributionContext.Capture(includeAdIds: false);
 
             GAIDBridge.EnsureFetchStarted(path!);
-            return AttributionContext.Capture(path);
+            return AttributionContext.Capture(includeAdIds: true, path);
         }
 #endif
     }

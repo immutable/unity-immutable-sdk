@@ -1871,7 +1871,7 @@ namespace Immutable.Audience.Tests
         [Test]
         public void Init_GameLaunch_IncludesAttStatusAndIdfa_WhenContextProviderReturns()
         {
-            ImmutableAudience.MobileAttributionContextProvider = () =>
+            ImmutableAudience.MobileAttributionContextProvider = _ =>
                 new Dictionary<string, object>
                 {
                     ["att_status"] = "authorized",
@@ -1892,7 +1892,7 @@ namespace Immutable.Audience.Tests
         [Test]
         public void Init_GameLaunch_IncludesAttStatusOnly_WhenIdfaUnauthorized()
         {
-            ImmutableAudience.MobileAttributionContextProvider = () =>
+            ImmutableAudience.MobileAttributionContextProvider = _ =>
                 new Dictionary<string, object>
                 {
                     ["att_status"] = "denied",
@@ -1914,7 +1914,7 @@ namespace Immutable.Audience.Tests
         public void Init_GameLaunch_OmitsAttributionContext_WhenMobileAttributionDisabled()
         {
             var callCount = 0;
-            ImmutableAudience.MobileAttributionContextProvider = () =>
+            ImmutableAudience.MobileAttributionContextProvider = _ =>
             {
                 callCount++;
                 return new Dictionary<string, object> { ["att_status"] = "authorized" };
@@ -1944,7 +1944,7 @@ namespace Immutable.Audience.Tests
             var contextCallCount = 0;
             var installReferrerCallCount = 0;
             ImmutableAudience.MobileAttributionProvider = () => { skanCallCount++; return true; };
-            ImmutableAudience.MobileAttributionContextProvider = () =>
+            ImmutableAudience.MobileAttributionContextProvider = _ =>
             {
                 contextCallCount++;
                 return new Dictionary<string, object> { ["att_status"] = "authorized" };
@@ -1971,7 +1971,7 @@ namespace Immutable.Audience.Tests
         [Test]
         public void Init_GameLaunch_AttributionContextProviderThrows_DoesNotPreventEvent()
         {
-            ImmutableAudience.MobileAttributionContextProvider = () =>
+            ImmutableAudience.MobileAttributionContextProvider = _ =>
                 throw new InvalidOperationException("provider exploded");
             var config = MakeConfig();
             config.EnableMobileAttribution = true;
@@ -1992,7 +1992,7 @@ namespace Immutable.Audience.Tests
             // from launch #2 onwards (Google's getAdvertisingIdInfo is async
             // off-main-thread; first launch's cache is empty when game_launch
             // fires). Test asserts the wire shape, not the async timing.
-            ImmutableAudience.MobileAttributionContextProvider = () =>
+            ImmutableAudience.MobileAttributionContextProvider = _ =>
                 new Dictionary<string, object>
                 {
                     ["gaid"] = "abcdef01-2345-6789-abcd-ef0123456789",
@@ -2016,7 +2016,7 @@ namespace Immutable.Audience.Tests
             // User opted out: gaid omitted, but gaidLimitAdTracking=true ships
             // so the pipeline can distinguish "fetched, opted out" from
             // "not fetched yet" (both absent).
-            ImmutableAudience.MobileAttributionContextProvider = () =>
+            ImmutableAudience.MobileAttributionContextProvider = _ =>
                 new Dictionary<string, object>
                 {
                     ["gaid_limit_ad_tracking"] = true,
@@ -2046,7 +2046,7 @@ namespace Immutable.Audience.Tests
         [Test]
         public void Init_GameLaunch_StripsIdfa_WhenConsentAnonymous()
         {
-            ImmutableAudience.MobileAttributionContextProvider = () =>
+            ImmutableAudience.MobileAttributionContextProvider = _ =>
                 new Dictionary<string, object>
                 {
                     ["att_status"] = "authorized",
@@ -2072,7 +2072,7 @@ namespace Immutable.Audience.Tests
             // gaid is stripped at Anonymous; gaid_limit_ad_tracking is non-identifying
             // state and must still ship so the pipeline can distinguish
             // "fetched, opted out" from "not fetched yet".
-            ImmutableAudience.MobileAttributionContextProvider = () =>
+            ImmutableAudience.MobileAttributionContextProvider = _ =>
                 new Dictionary<string, object>
                 {
                     ["gaid"] = "abcdef01-2345-6789-abcd-ef0123456789",
@@ -2143,7 +2143,7 @@ namespace Immutable.Audience.Tests
             // First-launch cache miss: bridge hasn't resolved yet. No event
             // ships; sent marker is not written; next launch can fire it.
             ImmutableAudience.MobileInstallReferrerProvider = () => null;
-            var config = MakeConfig();
+            var config = MakeConfig(ConsentLevel.Full);
             config.EnableMobileAttribution = true;
             ImmutableAudience.Init(config);
             ImmutableAudience.Shutdown();
@@ -2161,7 +2161,7 @@ namespace Immutable.Audience.Tests
             // Empty cache file marks "fetched, no referrer". Bridge maps
             // that to null on read, but defend the contract here too.
             ImmutableAudience.MobileInstallReferrerProvider = () => string.Empty;
-            var config = MakeConfig();
+            var config = MakeConfig(ConsentLevel.Full);
             config.EnableMobileAttribution = true;
             ImmutableAudience.Init(config);
             ImmutableAudience.Shutdown();
@@ -2263,7 +2263,7 @@ namespace Immutable.Audience.Tests
         {
             ImmutableAudience.MobileInstallReferrerProvider = () =>
                 throw new InvalidOperationException("bridge exploded");
-            var config = MakeConfig();
+            var config = MakeConfig(ConsentLevel.Full);
             config.EnableMobileAttribution = true;
 
             Assert.DoesNotThrow(() => ImmutableAudience.Init(config));
@@ -2277,16 +2277,20 @@ namespace Immutable.Audience.Tests
         }
 
         [Test]
-        public void Init_DoesNotFireInstallReferrerReceived_WhenConsentAnonymous()
+        public void Init_DoesNotFetchOrFireInstallReferrerReceived_WhenConsentAnonymous()
         {
             // install_referrer encodes campaign attribution source; Full-only.
+            // Below Full the provider is not even called, so no fetch starts.
             // The sent marker must NOT be written so a later upgrade to Full
             // can fire the event.
-            ImmutableAudience.MobileInstallReferrerProvider = () => "utm_source=google-play";
+            var providerCalls = 0;
+            ImmutableAudience.MobileInstallReferrerProvider = () => { providerCalls++; return "utm_source=google-play"; };
             var config = MakeConfig(ConsentLevel.Anonymous);
             config.EnableMobileAttribution = true;
             ImmutableAudience.Init(config);
             ImmutableAudience.Shutdown();
+
+            Assert.AreEqual(0, providerCalls, "the install referrer fetch must not start below Full");
 
             var blobs = Directory.GetFiles(AudiencePaths.QueueDir(_testDir), "*.json")
                 .Select(File.ReadAllText).ToList();
@@ -2375,6 +2379,93 @@ namespace Immutable.Audience.Tests
             ImmutableAudience.TrackingAuthorizationRequestProvider = () => Task.FromResult(99);
             var status = await ImmutableAudience.RequestTrackingAuthorizationAsync();
             Assert.AreEqual(TrackingAuthorizationStatus.NotDetermined, status);
+        }
+
+        // The prompt is app-wide, so the SDK never blocks it. It warns instead
+        // when the SDK itself will not use the IDFA in the current state.
+
+        private async Task<(TrackingAuthorizationStatus Status, int Calls, List<string> Warnings)> RequestPromptCapturingLog()
+        {
+            var calls = 0;
+            ImmutableAudience.TrackingAuthorizationRequestProvider = () => { calls++; return Task.FromResult(3); };
+            var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            Log.Writer = lines.Enqueue;
+            try
+            {
+                var status = await ImmutableAudience.RequestTrackingAuthorizationAsync();
+                return (status, calls, lines.Where(l => l.Contains("WARN")).ToList());
+            }
+            finally { Log.Writer = null; }
+        }
+
+        [Test]
+        public async Task RequestTrackingAuthorization_BeforeInit_WarnsAndStillCallsProvider()
+        {
+            var (status, calls, warnings) = await RequestPromptCapturingLog();
+
+            Assert.AreEqual(TrackingAuthorizationStatus.Authorized, status);
+            Assert.AreEqual(1, calls, "the prompt must still be requested");
+            StringAssert.Contains("before Init", warnings.Single());
+        }
+
+        [Test]
+        public async Task RequestTrackingAuthorization_AttributionOff_WarnsAndStillCallsProvider()
+        {
+            var config = MakeConfig(ConsentLevel.Full);
+            config.EnableMobileAttribution = false;
+            ImmutableAudience.Init(config);
+
+            var (status, calls, warnings) = await RequestPromptCapturingLog();
+
+            Assert.AreEqual(TrackingAuthorizationStatus.Authorized, status);
+            Assert.AreEqual(1, calls, "the prompt must still be requested");
+            var warning = warnings.Single();
+            StringAssert.Contains("will not use the IDFA", warning);
+            StringAssert.Contains("EnableMobileAttribution is off", warning);
+        }
+
+        [Test]
+        public async Task RequestTrackingAuthorization_ConsentBelowFull_WarnsAndStillCallsProvider()
+        {
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            config.EnableMobileAttribution = true;
+            ImmutableAudience.Init(config);
+
+            var (status, calls, warnings) = await RequestPromptCapturingLog();
+
+            Assert.AreEqual(TrackingAuthorizationStatus.Authorized, status);
+            Assert.AreEqual(1, calls, "the prompt must still be requested");
+            var warning = warnings.Single();
+            StringAssert.Contains("will not use the IDFA", warning);
+            StringAssert.Contains("consent is Anonymous", warning);
+        }
+
+        [Test]
+        public async Task RequestTrackingAuthorization_AttributionOnAtFull_DoesNotWarn()
+        {
+            var config = MakeConfig(ConsentLevel.Full);
+            config.EnableMobileAttribution = true;
+            ImmutableAudience.Init(config);
+
+            var (_, calls, warnings) = await RequestPromptCapturingLog();
+
+            Assert.AreEqual(1, calls);
+            Assert.IsEmpty(warnings, "the SDK will use the IDFA in this state");
+        }
+
+        [Test]
+        public async Task RequestTrackingAuthorization_NoProvider_DoesNotWarn()
+        {
+            var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            Log.Writer = lines.Enqueue;
+            try
+            {
+                // No prompt can be shown (not iOS, or no define), so there is nothing to warn about.
+                await ImmutableAudience.RequestTrackingAuthorizationAsync();
+            }
+            finally { Log.Writer = null; }
+
+            Assert.IsEmpty(lines);
         }
 
         // -----------------------------------------------------------------

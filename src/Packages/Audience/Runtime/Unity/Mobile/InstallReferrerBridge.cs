@@ -98,7 +98,10 @@ namespace Immutable.Audience.Unity.Mobile
         // referrer" so subsequent launches don't re-call the service for a
         // permanent no-data state (organic install, FEATURE_NOT_SUPPORTED,
         // etc.). Transient errors must NOT call this.
-        internal static void WriteCacheEntry(string persistentDataPath, string referrerOrEmpty)
+        internal static void WriteCacheEntry(string persistentDataPath, string referrerOrEmpty) =>
+            CachedAdIds.WriteIfConsented(persistentDataPath, () => WriteCacheFile(persistentDataPath, referrerOrEmpty));
+
+        private static void WriteCacheFile(string persistentDataPath, string referrerOrEmpty)
         {
             try
             {

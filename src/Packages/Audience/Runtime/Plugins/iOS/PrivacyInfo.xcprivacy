@@ -9,7 +9,7 @@
 	<key>NSPrivacyCollectedDataTypes</key>
 	<array>
 		<dict>
-			<!-- IDFV: vendor-scoped device identifier, linked to user, analytics only. -->
+			<!-- SDK-generated device_id (not a hardware id), linked to user, analytics only. -->
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeDeviceID</string>
 			<key>NSPrivacyCollectedDataTypeLinked</key>

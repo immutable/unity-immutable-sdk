@@ -180,6 +180,15 @@ namespace Immutable.Audience
             $"RequestTrackingAuthorizationAsync threw {ex.GetType().Name}: {ex.Message}. " +
             "Returning NotDetermined.";
 
+        internal static string TrackingAuthorizationNotUsed(bool attributionEnabled, ConsentLevel consent) =>
+            "RequestTrackingAuthorizationAsync shows the system prompt, but the SDK will not use the IDFA " +
+            $"in this state (EnableMobileAttribution is {(attributionEnabled ? "on" : "off")}, consent is {consent}). " +
+            "The SDK sends the IDFA only at Full consent with EnableMobileAttribution on.";
+
+        internal const string TrackingAuthorizationBeforeInit =
+            "RequestTrackingAuthorizationAsync was called before Init, so the SDK does not know yet whether it will use the IDFA. " +
+            "The SDK sends the IDFA only at Full consent with EnableMobileAttribution on.";
+
         internal static string MobileInstallReferrerProviderThrew(Exception ex) =>
             $"MobileInstallReferrerProvider threw {ex.GetType().Name}: {ex.Message}. " +
             "install_referrer_received will not fire on this launch.";
@@ -237,6 +246,10 @@ namespace Immutable.Audience
         internal static string IdentityLoadOrGenerateFailed(Exception ex) =>
             $"Identity file read/write failed. {ex.GetType().Name}: {ex.Message}. " +
             "Continuing with in-memory ids for this session; any values generated just now will not persist across restarts.";
+
+        internal static string CachedAdIdDeleteFailed(string fileName, Exception ex) =>
+            $"Failed to delete the cached {fileName} file: {ex.GetType().Name}: {ex.Message}. " +
+            "It is deleted again at the next Init while consent is None.";
 
         // ---- Install-time device/context collection ----
 
