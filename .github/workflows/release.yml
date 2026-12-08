@@ -89,6 +89,14 @@ jobs:
           configurationJson: |
             {
               "pr_template": "- #{{TITLE}} (##{{NUMBER}})",
+              "ignore_labels": [
+                "audience-feature",
+                "audience-fix",
+                "audience-performance",
+                "audience-docs",
+                "audience-chore",
+                "audience-release"
+              ],
               "categories": [
                 {
                     "title": "## Features",
