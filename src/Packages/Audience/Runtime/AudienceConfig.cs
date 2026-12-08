@@ -32,6 +32,10 @@ namespace Immutable.Audience
         /// <c>test: true</c> so the backend can filter them from production
         /// analytics. Default <c>false</c>.
         /// </summary>
+        /// <remarks>
+        /// Events sent while the game runs in the Unity Editor are always marked
+        /// as test traffic, whatever this is set to. In a build, this setting decides.
+        /// </remarks>
         public bool TestMode { get; set; } = false;
 
         /// <summary>

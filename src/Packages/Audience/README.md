@@ -46,6 +46,10 @@ Press Play; `ImmutableAudience.Initialized` returns `true` and `AnonymousId` bec
 
 `SetConsent(ConsentLevel.None)` deletes the anonymous ID, the device ID, and the cached Android advertising ID, install referrer and iOS ATT status. Moving from Full to Anonymous deletes the cached Android advertising ID and install referrer, since the SDK reads ad IDs only at Full. A fetch still running at that moment writes nothing. `Init` repeats the cleanup when the saved consent level is Anonymous or None, which also removes leftovers from older versions. Events already queued are not deleted.
 
+## Test traffic
+
+Events sent from the Unity Editor are marked as test traffic automatically, so they stay out of your live numbers; in a build, `AudienceConfig.TestMode` decides.
+
 ## Install wizard
 
 The wizard opens by itself the first time a project loads the package without an `ImmutableAudience.Init` call in its scripts, once per user. To open it any time, use **Tools > Immutable > Audience > Install Wizard**. It checks your publishable key, sends one test message to the server, and gives you the `ImmutableAudience.Init` code for your consent level, either to copy or as a ready-made setup script. It also looks through your scripts and your own packages for an Init call and a leftover `TestMode`. It only reads your project. The one exception is **Create script for me**, which saves `Assets/AudienceSetup.cs` when you click it.

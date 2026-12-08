@@ -24,6 +24,9 @@ namespace Immutable.Audience.Unity
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void Install()
         {
+            // First, so a throw further down cannot leave Editor events unmarked.
+            InstallTestModeResolver(Application.isEditor);
+
             ImmutableAudience.ResetState();
 
             // Avoid stacked subscriptions on reload.
@@ -90,6 +93,11 @@ namespace Immutable.Audience.Unity
 
             UnityLifecycleBridge.EnsureExists();
         }
+
+        // Editor runs are never real players, so they are always test traffic.
+        // isEditor is passed in, not read here, so tests can pose as a build.
+        internal static void InstallTestModeResolver(bool isEditor) =>
+            ImmutableAudience.TestModeResolver = testMode => testMode || isEditor;
 
         // A throw in either scene hook would stop the handlers after ours, including the game's own.
         private static void OnSceneLoaded(Scene scene, LoadSceneMode mode)

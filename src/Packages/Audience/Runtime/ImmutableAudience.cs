@@ -58,6 +58,11 @@ namespace Immutable.Audience
         internal static volatile Func<IReadOnlyDictionary<string, object>>? LaunchContextProvider;
         internal static volatile Func<IReadOnlyDictionary<string, object>>? ContextProvider;
 
+        // Maps config.TestMode to the value stamped on events. Set by the Unity
+        // layer so it can force test traffic for Editor runs; null in pure-C#
+        // environments, where config.TestMode is used as is.
+        internal static volatile Func<bool, bool>? TestModeResolver;
+
         // Called during Init when config.EnableMobileAttribution is true.
         // Returns true on first SKAN registration, null if already done or not applicable.
         // Set by the Unity layer; null in pure-C# environments.
@@ -591,6 +596,9 @@ namespace Immutable.Audience
         private static bool HasLegacyKey(Dictionary<string, object> properties, string key) =>
             ReservedEvents.LegacyKeys.TryGetValue(key, out var legacy) && properties.ContainsKey(legacy);
 
+        private static bool ResolveTestMode(AudienceConfig config) =>
+            TestModeResolver?.Invoke(config.TestMode) ?? config.TestMode;
+
         // Shared tail for both Track overloads, TrackSdkEvent and TrackFromSession.
         private static void EnqueueTrackedEvent(
             string eventName,
@@ -605,7 +613,7 @@ namespace Immutable.Audience
             var userId = state.Level == ConsentLevel.Full ? state.UserId : null;
             var identityType = state.Level == ConsentLevel.Full ? state.IdentityType?.ToLowercaseString() : null;
             var msg = MessageBuilder.Track(eventName, anonymousId, userId, identityType, deviceId, Constants.LibraryVersion,
-                state.Level.ToLowercaseString(), properties, sessionId, config.TestMode, timestampOverride);
+                state.Level.ToLowercaseString(), properties, sessionId, ResolveTestMode(config), timestampOverride);
             EnqueueTrack(msg);
         }
 
@@ -670,7 +678,7 @@ namespace Immutable.Audience
             var anonymousId = Identity.GetOrCreate(config.PersistentDataPath!, level);
             var deviceId = Identity.GetOrCreateDeviceId(config.PersistentDataPath!, level);
             var msg = MessageBuilder.Identify(anonymousId, userId, deviceId, identityType.ToLowercaseString(),
-                Constants.LibraryVersion, level.ToLowercaseString(), SnapshotCallerDict(traits), _session?.SessionId, config.TestMode);
+                Constants.LibraryVersion, level.ToLowercaseString(), SnapshotCallerDict(traits), _session?.SessionId, ResolveTestMode(config));
             EnqueueIdentity(msg);
         }
 
@@ -723,7 +731,7 @@ namespace Immutable.Audience
             var anonymousId = Identity.GetOrCreate(config.PersistentDataPath!, state.Level);
             var deviceId = Identity.GetOrCreateDeviceId(config.PersistentDataPath!, state.Level);
             var msg = MessageBuilder.Alias(fromId, fromType.ToLowercaseString(), toId, toType.ToLowercaseString(),
-                anonymousId, deviceId, Constants.LibraryVersion, state.Level.ToLowercaseString(), _session?.SessionId, config.TestMode);
+                anonymousId, deviceId, Constants.LibraryVersion, state.Level.ToLowercaseString(), _session?.SessionId, ResolveTestMode(config));
             EnqueueIdentity(msg);
         }
 
