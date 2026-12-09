@@ -14,12 +14,16 @@ namespace Immutable.Audience.Tests
     internal class ImmutableAudienceTests
     {
         private string _testDir;
+        private Func<bool, bool> _installedResolver;
 
         [SetUp]
         public void SetUp()
         {
             _testDir = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
             Directory.CreateDirectory(_testDir);
+            // Unity's Install sets the Editor resolver before the first test runs.
+            _installedResolver = ImmutableAudience.TestModeResolver;
+            ImmutableAudience.TestModeResolver = null;
         }
 
         [TearDown]
@@ -35,6 +39,7 @@ namespace Immutable.Audience.Tests
             ImmutableAudience.MobileInstallReferrerProvider = null;
             ImmutableAudience.MobileATTStatusProvider = null;
             ImmutableAudience.MobileIDFAProvider = null;
+            ImmutableAudience.TestModeResolver = _installedResolver;
             Identity.Reset(_testDir);
             if (Directory.Exists(_testDir))
                 Directory.Delete(_testDir, recursive: true);
@@ -2498,6 +2503,67 @@ namespace Immutable.Audience.Tests
             finally { Log.Writer = null; }
 
             Assert.IsEmpty(lines);
+        }
+
+        // Test traffic: config.TestMode and the Unity layer's resolver.
+
+        // One of each message type, plus the game_launch and session_start the SDK sends itself.
+        private List<Dictionary<string, object>> SendEveryMessageType(AudienceConfig config)
+        {
+            ImmutableAudience.Init(config);
+            ImmutableAudience.Track("custom_event");
+            ImmutableAudience.Identify("player_steam", IdentityType.Steam);
+            ImmutableAudience.Alias("player_steam", IdentityType.Steam, "email|player_passport", IdentityType.Passport);
+            ImmutableAudience.FlushQueueToDiskForTesting();
+
+            var msgs = Directory.GetFiles(AudiencePaths.QueueDir(_testDir), "*.json")
+                .Select(f => JsonReader.DeserializeObject(File.ReadAllText(f)))
+                .ToList();
+
+            foreach (var type in new[] { "track", "identify", "alias" })
+                Assert.IsTrue(msgs.Any(m => (string)m["type"] == type), $"expected a queued {type}");
+            Assert.IsTrue(msgs.Any(m => m.TryGetValue("eventName", out var n) && (string)n == "game_launch"));
+            Assert.IsTrue(msgs.Any(m => m.TryGetValue("eventName", out var n) && (string)n == "session_start"));
+            return msgs;
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TestMode_WithoutResolver_ConfigDecidesEveryMessage(bool testMode)
+        {
+            var config = MakeConfig(ConsentLevel.Full);
+            config.TestMode = testMode;
+
+            foreach (var msg in SendEveryMessageType(config))
+                Assert.AreEqual(testMode, msg.ContainsKey("test"), $"{msg["type"]} test flag");
+        }
+
+        [Test]
+        public void TestModeResolver_CanMarkEveryMessageAsTest_WhenConfigTestModeIsFalse()
+        {
+            ImmutableAudience.TestModeResolver = configured => true;
+            var config = MakeConfig(ConsentLevel.Full);
+            config.TestMode = false;
+
+            foreach (var msg in SendEveryMessageType(config))
+            {
+                Assert.IsTrue(msg.ContainsKey("test"), $"{msg["type"]} must carry the test flag");
+                Assert.AreEqual(true, msg["test"]);
+            }
+        }
+
+        [Test]
+        public void TestModeResolver_ReceivesTheConfiguredValue()
+        {
+            bool? seen = null;
+            ImmutableAudience.TestModeResolver = configured => { seen = configured; return configured; };
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            config.TestMode = true;
+
+            ImmutableAudience.Init(config);
+            ImmutableAudience.Track("custom_event");
+
+            Assert.AreEqual(true, seen);
         }
 
         // -----------------------------------------------------------------
