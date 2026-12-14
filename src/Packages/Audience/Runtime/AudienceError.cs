@@ -70,7 +70,12 @@ namespace Immutable.Audience
         /// </summary>
         /// <remarks>
         /// The local consent level has already been applied. The server-side
-        /// audit trail may be out of date.
+        /// audit trail may be out of date until the call is delivered.
+        /// Raised once per call and launch, not on every retry: when the first
+        /// attempt fails, or after four tries when the backend keeps answering 429.
+        /// Unless the backend answered with a non-2xx status other than 408, 429
+        /// or 5xx, the call is kept on disk and retried while the app runs and at
+        /// the next launch. A rejected call is dropped.
         /// </remarks>
         ConsentSyncFailed,
 

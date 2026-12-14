@@ -32,6 +32,7 @@ namespace Immutable.Audience
         private static EventQueue? _queue;
         private static HttpTransport? _transport;
         private static HttpClient? _controlClient;
+        private static volatile ConsentSyncQueue? _consentSync;
         private static CancellationTokenSource? _shutdownCancellationSource;
         private static Timer? _sendTimer;
         private static volatile ConsentState _state = ConsentState.None;
@@ -253,6 +254,7 @@ namespace Immutable.Audience
             ConsentLevel? persistedConsent;
             Session? sessionToStart;
             bool hadPriorState;
+            ConsentSyncQueue consentSync;
             lock (_initLock)
             {
                 if (_initialized)
@@ -280,6 +282,14 @@ namespace Immutable.Audience
                     : new HttpClient();
                 _controlClient.Timeout = TimeSpan.FromSeconds(Constants.ControlPlaneRequestTimeoutSeconds);
                 _shutdownCancellationSource = new CancellationTokenSource();
+                consentSync = new ConsentSyncQueue(
+                    config.PersistentDataPath!,
+                    _controlClient,
+                    Constants.ConsentUrl(config.BaseUrl),
+                    config.PublishableKey,
+                    (code, message) => NotifyErrorCallback(config.OnError, code, message),
+                    _shutdownCancellationSource.Token);
+                _consentSync = consentSync;
 
                 // Disk → network timer. EventQueue owns the separate memory → disk drain.
                 var sendIntervalMs = Math.Max(1, config.FlushIntervalSeconds) * 1000;
@@ -300,6 +310,9 @@ namespace Immutable.Audience
                 // session_start and no post-revocation leak.
                 sessionToStart = _session;
             }
+
+            // Consent calls an earlier run could not deliver (offline opt-out, quit mid-request).
+            consentSync.Resume();
 
             // Only the persisted level: config.Consent is often None until the
             // game's consent screen has loaded, and that is not a withdrawal.
@@ -904,20 +917,13 @@ namespace Immutable.Audience
             newSession?.Start();
             if (level != ConsentLevel.None) SendPendingAutocapture();
 
-            SyncConsentToBackend(config, level, anonymousIdForPut);
+            SyncConsentToBackend(level, anonymousIdForPut);
         }
 
-        // Fire-and-forget PUT /v1/audience/tracking-consent.
-        private static void SyncConsentToBackend(AudienceConfig config, ConsentLevel level, string? anonymousId)
+        // PUT /v1/audience/tracking-consent. The call is saved to disk first and kept until
+        // the backend answers 2xx, so it survives being offline or the game closing.
+        private static void SyncConsentToBackend(ConsentLevel level, string? anonymousId)
         {
-            var client = _controlClient;
-            if (client == null) return;
-
-            var url = Constants.ConsentUrl(config.BaseUrl);
-            var publishableKey = config.PublishableKey;
-            var onError = config.OnError;
-            var cancellationToken = _shutdownCancellationSource?.Token ?? CancellationToken.None;
-
             var body = Json.Serialize(new Dictionary<string, object>
             {
                 ["status"] = level.ToLowercaseString(),
@@ -926,47 +932,9 @@ namespace Immutable.Audience
                 ["anonymousId"] = anonymousId!,
             });
 
-            Task.Run(async () =>
-            {
-                // 429 retried up to 4 attempts (1s/2s/4s or Retry-After).
-                // Other non-2xx fail fast.
-                const int maxAttempts = 4;
-                var attempt = 0;
-                try
-                {
-                    while (true)
-                    {
-                        attempt++;
-                        using var request = new HttpRequestMessage(HttpMethod.Put, url);
-                        request.Headers.Add(Constants.PublishableKeyHeader, publishableKey);
-                        request.Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
-                        using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
-
-                        if (response.IsSuccessStatusCode) return;
-
-                        if ((int)response.StatusCode == 429 && attempt < maxAttempts)
-                        {
-                            var delay = HttpRetry.ParseRetryAfter(response)
-                                ?? TimeSpan.FromMilliseconds(1_000 * (1 << (attempt - 1)));
-                            await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
-                            continue;
-                        }
-
-                        NotifyErrorCallback(onError, AudienceErrorCode.ConsentSyncFailed,
-                            $"Consent sync failed with status {(int)response.StatusCode}");
-                        return;
-                    }
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    // Shutdown cancelled.
-                }
-                catch (Exception ex)
-                {
-                    NotifyErrorCallback(onError, AudienceErrorCode.ConsentSyncFailed,
-                        $"Consent sync threw: {ex.Message}");
-                }
-            });
+            // Not cleared by Shutdown: a SetConsent that lost the race with it still has to leave
+            // its call on disk, and a stopped queue does that without sending.
+            _consentSync?.Add(body);
         }
 
         // -----------------------------------------------------------------
@@ -1124,6 +1092,7 @@ namespace Immutable.Audience
             HttpTransport? transport;
             HttpClient? controlClient;
             CancellationTokenSource? cts;
+            ConsentSyncQueue? consentSync;
             int timeoutMs;
 
             lock (_initLock)
@@ -1155,6 +1124,7 @@ namespace Immutable.Audience
                 _controlClient = null;
                 cts = _shutdownCancellationSource;
                 _shutdownCancellationSource = null;
+                consentSync = _consentSync;
 
                 timeoutMs = _config?.ShutdownFlushTimeoutMs ?? 2_000;
 
@@ -1206,6 +1176,10 @@ namespace Immutable.Audience
             // Cancel in-flight control-plane requests before disposing the client
             // so awaiters see OperationCanceledException, not ObjectDisposedException.
             cts?.Cancel();
+
+            // The cancelled call stays on disk. Waiting keeps the client alive until the
+            // request has seen the cancellation.
+            consentSync?.WaitForIdle(TimeSpan.FromSeconds(1));
 
             transport?.Dispose();
             queue?.Dispose();
