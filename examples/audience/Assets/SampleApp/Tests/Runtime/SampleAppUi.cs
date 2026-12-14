@@ -52,6 +52,7 @@ namespace Immutable.Audience.Samples.SampleApp.Tests
             internal const string Init = "btn-init";
             internal const string Flush = "btn-flush";
             internal const string Reset = "btn-reset";
+            internal const string Erase = "btn-erase";
             internal const string Shutdown = "btn-shutdown";
             internal const string ConsentNone = "btn-consent-none";
             internal const string ConsentAnon = "btn-consent-anon";
@@ -150,6 +151,7 @@ namespace Immutable.Audience.Samples.SampleApp.Tests
             internal const string Init = "INIT";
             internal const string Flush = "flush()";
             internal const string Reset = "reset()";
+            internal const string EraseAndStop = "eraseAndStop()";
             internal const string Shutdown = "shutdown()";
             internal const string Track = "track()";
             internal const string SetConsent = "setConsent()";

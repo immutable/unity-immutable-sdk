@@ -93,6 +93,16 @@ namespace Immutable.Audience.Samples.SampleApp
             return "anonymous ID regenerated, queue cleared";
         });
 
+        private void OnEraseAndStop() => RunAndLog("eraseAndStop()", () =>
+        {
+            ImmutableAudience.EraseAndStop();
+            ResetIdentityMirror();
+            OnSdkStateChanged();
+            return ImmutableAudience.QueueSize == 0
+                ? "consent set to none, IDs deleted, queue cleared"
+                : "consent set to none, but some queued events could not be deleted";
+        });
+
         private async Task OnFlushAsync()
         {
             try { await ImmutableAudience.FlushAsync(); AppendLog("flush()", "queue flushed", LogLevel.Ok, LogSource.App); OnSdkStateChanged(); }

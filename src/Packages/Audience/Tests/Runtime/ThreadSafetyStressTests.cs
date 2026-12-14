@@ -206,6 +206,57 @@ namespace Immutable.Audience.Tests
                 $"final consent must be one of the values we set, got {finalConsent}");
         }
 
+        // EraseAndStop racing Track
+
+        [Test]
+        public void EraseAndStop_WhileTracking_LeavesNothingQueued()
+        {
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Full));
+
+            const int trackerCount = 4;
+            var exceptions = new ConcurrentBag<Exception>();
+            var stop = new ManualResetEventSlim(false);
+            var threads = new Thread[trackerCount];
+            var tracked = 0;
+
+            for (int i = 0; i < trackerCount; i++)
+            {
+                threads[i] = new Thread(() =>
+                {
+                    try
+                    {
+                        while (!stop.IsSet)
+                        {
+                            ImmutableAudience.Track("erase_race_track");
+                            Interlocked.Increment(ref tracked);
+                        }
+                    }
+                    catch (Exception ex) { exceptions.Add(ex); }
+                })
+                { IsBackground = true };
+                threads[i].Start();
+            }
+
+            try
+            {
+                Assert.IsTrue(SpinWait.SpinUntil(() => Volatile.Read(ref tracked) >= 500, TimeSpan.FromSeconds(10)),
+                    "precondition: the trackers are running before the erase");
+                ImmutableAudience.EraseAndStop();
+                var trackedAtErase = Volatile.Read(ref tracked);
+                SpinWait.SpinUntil(() => Volatile.Read(ref tracked) >= trackedAtErase + 500, TimeSpan.FromSeconds(10));
+            }
+            finally
+            {
+                stop.Set();
+                foreach (var th in threads) th.Join();
+            }
+
+            CollectionAssert.IsEmpty(exceptions);
+            Assert.AreEqual(ConsentLevel.None, ImmutableAudience.CurrentConsent);
+            Assert.AreEqual(0, ImmutableAudience.QueueSize,
+                "a Track that races the erase is either purged or dropped, never left queued");
+        }
+
         // -----------------------------------------------------------------
         // Allocation profile: bounded growth + no Gen 2 churn
         // -----------------------------------------------------------------

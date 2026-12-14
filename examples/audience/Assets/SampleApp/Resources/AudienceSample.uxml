@@ -188,6 +188,11 @@
                                 <ui:Label class="btn-sig" text="reset()" />
                             </ui:Button>
 
+                            <ui:Button name="btn-erase" class="with-sig">
+                                <ui:Label class="btn-label" text="Erase" />
+                                <ui:Label class="btn-sig" text="eraseAndStop()" />
+                            </ui:Button>
+
                             <ui:Button name="btn-shutdown" class="with-sig">
                                 <ui:Label class="btn-label" text="Shutdown" />
                                 <ui:Label class="btn-sig" text="shutdown()" />
@@ -207,7 +212,7 @@
                                     <ui:Label class="btn-sig" text="setConsent('none')" />
                                 </ui:Button>
                                 <ui:Label class="helper-text"
-                                         text="No tracking. Anonymous ID is cleared; queued events are purged." />
+                                         text="No tracking. Anonymous ID is cleared. Queued events are kept and still sent; eraseAndStop() drops them." />
                             </ui:VisualElement>
 
                             <ui:VisualElement class="consent-choice">

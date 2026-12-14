@@ -1271,6 +1271,208 @@ namespace Immutable.Audience.Tests
                 "Reset must discard queued events on disk to match the Web SDK");
         }
 
+        // EraseAndStop
+
+        private int QueuedFileCount() =>
+            Directory.Exists(AudiencePaths.QueueDir(_testDir))
+                ? Directory.GetFiles(AudiencePaths.QueueDir(_testDir), "*.json").Length
+                : 0;
+
+        [Test]
+        public void EraseAndStop_DeletesIdentifiersAndStopsTracking()
+        {
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Full));
+            ImmutableAudience.Identify("player-42", IdentityType.Custom);
+            Assert.IsNotNull(ImmutableAudience.AnonymousId, "precondition: ids exist");
+            Assert.IsNotNull(ImmutableAudience.DeviceId, "precondition: ids exist");
+            Assert.IsTrue(File.Exists(AudiencePaths.IdentityFile(_testDir)), "precondition: ids on disk");
+
+            ImmutableAudience.EraseAndStop();
+
+            Assert.AreEqual(ConsentLevel.None, ImmutableAudience.CurrentConsent);
+            Assert.AreEqual(ConsentLevel.None, ConsentStore.Load(_testDir), "None must persist across a restart");
+            Assert.IsNull(ImmutableAudience.UserId);
+            Assert.IsNull(ImmutableAudience.SessionId, "the session ends");
+            Assert.IsFalse(File.Exists(AudiencePaths.IdentityFile(_testDir)), "identity file must be deleted");
+            Assert.IsNull(Identity.Get(_testDir), "cached ids must be dropped");
+        }
+
+        [Test]
+        public void EraseAndStop_DropsQueuedEventsInMemoryAndOnDisk()
+        {
+            ImmutableAudience.Init(MakeConfig());
+            ImmutableAudience.Track("on_disk");
+            ImmutableAudience.FlushQueueToDiskForTesting();
+            ImmutableAudience.Track("still_in_memory");
+            Assert.Greater(QueuedFileCount(), 0, "precondition: an event is on disk");
+            Assert.Greater(ImmutableAudience.QueueSize, QueuedFileCount(), "precondition: an event is in memory");
+
+            ImmutableAudience.EraseAndStop();
+
+            Assert.AreEqual(0, QueuedFileCount(), "queued events on disk must be dropped");
+            Assert.AreEqual(0, ImmutableAudience.QueueSize, "events still in memory must be dropped");
+        }
+
+        [Test]
+        public void EraseAndStop_RemovesAHalfWrittenEventFile()
+        {
+            ImmutableAudience.Init(MakeConfig());
+            var stray = Path.Combine(AudiencePaths.QueueDir(_testDir), "1_abandoned.json.tmp");
+            File.WriteAllText(stray, "{}");
+            Assert.AreEqual(0, new DiskStore(_testDir).Count(), "precondition: a half-written file is not counted as an event");
+
+            ImmutableAudience.EraseAndStop();
+
+            Assert.IsFalse(File.Exists(stray), "a write that never finished must go with the rest of the queue");
+        }
+
+        [Test]
+        public void EraseAndStop_WhenNotInitialized_DoesNothing()
+        {
+            Assert.DoesNotThrow(() => ImmutableAudience.EraseAndStop());
+            Assert.IsFalse(Directory.Exists(AudiencePaths.AudienceDir(_testDir)),
+                "an uninitialised SDK must not create or touch any file");
+
+            // Events a previous run left on disk are not this call's to delete.
+            ImmutableAudience.Init(MakeConfig());
+            ImmutableAudience.Track("left_behind");
+            ImmutableAudience.Shutdown();
+            var before = QueuedFileCount();
+            Assert.Greater(before, 0, "precondition: an event survived Shutdown");
+
+            ImmutableAudience.EraseAndStop();
+
+            Assert.AreEqual(before, QueuedFileCount());
+            Assert.IsFalse(ImmutableAudience.Initialized, "EraseAndStop must not start the SDK");
+        }
+
+        [Test]
+        public void EraseAndStop_WhenConsentAlreadyNone_StillDropsQueueAndIdentifiers()
+        {
+            ImmutableAudience.Init(MakeConfig());
+            ImmutableAudience.Track("queued_before_opt_out");
+            ImmutableAudience.SetConsent(ConsentLevel.None);
+            ImmutableAudience.FlushQueueToDiskForTesting();
+            Assert.Greater(QueuedFileCount(), 0, "precondition: opting out keeps queued events");
+
+            // A leftover id file, as an older version or a crash mid-opt-out can leave.
+            Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous);
+            Assert.IsTrue(File.Exists(AudiencePaths.IdentityFile(_testDir)), "precondition: leftover ids on disk");
+            var strayIdentity = AudiencePaths.IdentityFile(_testDir) + ".tmp";
+            File.WriteAllText(strayIdentity, "{}");
+            var cachedGaid = AudiencePaths.GAIDFile(_testDir);
+            File.WriteAllText(cachedGaid, "cached-ad-id");
+
+            ImmutableAudience.EraseAndStop();
+
+            Assert.AreEqual(ConsentLevel.None, ImmutableAudience.CurrentConsent);
+            Assert.AreEqual(0, QueuedFileCount());
+            Assert.AreEqual(0, ImmutableAudience.QueueSize);
+            Assert.IsFalse(File.Exists(AudiencePaths.IdentityFile(_testDir)));
+            Assert.IsFalse(File.Exists(strayIdentity), "an unfinished identity write holds the ids too");
+            Assert.IsFalse(File.Exists(cachedGaid), "cached ad ids go as they do at SetConsent(None)");
+        }
+
+        [Test]
+        public void EraseAndStop_WhenConsentWasNeverSaved_SavesNoneSoTheNextLaunchStaysOptedOut()
+        {
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.None));
+            Assert.IsNull(ConsentStore.Load(_testDir), "precondition: Init at None saves nothing");
+
+            ImmutableAudience.EraseAndStop();
+            Assert.AreEqual(ConsentLevel.None, ConsentStore.Load(_testDir));
+
+            ImmutableAudience.Shutdown();
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Anonymous));
+            Assert.AreEqual(ConsentLevel.None, ImmutableAudience.CurrentConsent);
+        }
+
+        [Test]
+        public void EraseAndStop_WhenOnErrorShutsTheSdkDown_StillDropsTheQueuedEvents()
+        {
+            // A consent file that cannot be saved raises OnError inside SetConsent, and a Shutdown
+            // from there flushes events that arrived after the first purge. The write below
+            // stands in for that flush; the erase has to remove it from the queue it still holds.
+            Directory.CreateDirectory(AudiencePaths.ConsentFile(_testDir));
+            var config = MakeConfig(ConsentLevel.Full);
+            var flushed = false;
+            config.OnError = err =>
+            {
+                if (err.Code != AudienceErrorCode.ConsentPersistFailed || flushed) return;
+                flushed = true;
+                new DiskStore(_testDir).Write("{\"event\":\"flushed_by_shutdown\"}");
+                ImmutableAudience.Shutdown();
+            };
+            ImmutableAudience.Init(config);
+            ImmutableAudience.Track("queued_before_erase");
+
+            ImmutableAudience.EraseAndStop();
+
+            Assert.AreEqual(0, QueuedFileCount(), "events on disk after the Shutdown must still be dropped");
+        }
+
+        [Test]
+        public void EraseAndStop_CalledTwice_IsSafe()
+        {
+            ImmutableAudience.Init(MakeConfig());
+            ImmutableAudience.Track("queued");
+
+            ImmutableAudience.EraseAndStop();
+            Assert.DoesNotThrow(() => ImmutableAudience.EraseAndStop());
+
+            Assert.IsTrue(ImmutableAudience.Initialized, "EraseAndStop keeps the SDK initialised");
+            Assert.AreEqual(ConsentLevel.None, ImmutableAudience.CurrentConsent);
+            Assert.AreEqual(0, ImmutableAudience.QueueSize);
+            Assert.IsFalse(File.Exists(AudiencePaths.IdentityFile(_testDir)));
+        }
+
+        [Test]
+        public void EraseAndStop_Track_IsDroppedUntilConsentIsGrantedAgain()
+        {
+            ImmutableAudience.Init(MakeConfig());
+            ImmutableAudience.Track("before_erase");
+            var oldAnonymousId = ImmutableAudience.AnonymousId;
+
+            ImmutableAudience.EraseAndStop();
+            ImmutableAudience.Track("after_erase_no_consent");
+            Assert.AreEqual(0, ImmutableAudience.QueueSize, "nothing is recorded at None");
+
+            ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+            ImmutableAudience.Track("after_consent_granted");
+
+            Assert.IsNotNull(ImmutableAudience.AnonymousId);
+            Assert.AreNotEqual(oldAnonymousId, ImmutableAudience.AnonymousId,
+                "a player who consents again gets new ids, not the erased ones");
+            ImmutableAudience.FlushQueueToDiskForTesting();
+            var contents = Directory.GetFiles(AudiencePaths.QueueDir(_testDir), "*.json")
+                .Select(File.ReadAllText).ToList();
+            Assert.IsTrue(contents.Any(c => c.Contains("after_consent_granted")));
+            Assert.IsFalse(contents.Any(c => c.Contains("before_erase") || c.Contains("after_erase_no_consent")));
+        }
+
+        [Test]
+        public void EraseAndStop_ThenShutdownAndInit_StaysOptedOutAndTrackIsSafe()
+        {
+            ImmutableAudience.Init(MakeConfig());
+            ImmutableAudience.Track("before_erase");
+            ImmutableAudience.EraseAndStop();
+            ImmutableAudience.Shutdown();
+
+            // The saved None wins over the config's Anonymous, as for any opt-out.
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Anonymous));
+            Assert.AreEqual(ConsentLevel.None, ImmutableAudience.CurrentConsent);
+            Assert.DoesNotThrow(() => ImmutableAudience.Track("after_restart"));
+            Assert.AreEqual(0, ImmutableAudience.QueueSize);
+
+            ImmutableAudience.SetConsent(ConsentLevel.Full);
+            ImmutableAudience.Track("after_consent");
+            ImmutableAudience.FlushQueueToDiskForTesting();
+            var contents = Directory.GetFiles(AudiencePaths.QueueDir(_testDir), "*.json")
+                .Select(File.ReadAllText).ToList();
+            Assert.IsTrue(contents.Any(c => c.Contains("after_consent")));
+            Assert.IsFalse(contents.Any(c => c.Contains("before_erase") || c.Contains("after_restart")));
+        }
+
         // -----------------------------------------------------------------
         // SetConsent: queue retention + persistence
         // -----------------------------------------------------------------

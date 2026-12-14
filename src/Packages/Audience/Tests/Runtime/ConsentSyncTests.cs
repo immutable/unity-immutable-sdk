@@ -74,6 +74,28 @@ namespace Immutable.Audience.Tests
         }
 
         [Test]
+        public void EraseAndStop_FiresNonePut_CarryingTheErasedAnonymousId()
+        {
+            var handler = new CapturingHandler();
+            ImmutableAudience.Init(MakeConfig(handler, ConsentLevel.Full));
+
+            var seeded = Identity.Get(_testDir);
+            Assert.IsNotNull(seeded, "Init under Full should have minted an anonymousId");
+
+            ImmutableAudience.EraseAndStop();
+
+            var put = WaitForPut(handler);
+            var body = JsonReader.DeserializeObject(put.Body);
+
+            Assert.AreEqual(Constants.ConsentUrl(), put.Url);
+            Assert.AreEqual("none", body["status"]);
+            Assert.AreEqual(Constants.ConsentSource, body["source"]);
+            Assert.AreEqual(seeded, body["anonymousId"],
+                "the backend must hear which id was erased, not null");
+            Assert.IsFalse(File.Exists(AudiencePaths.IdentityFile(_testDir)), "the ids were wiped");
+        }
+
+        [Test]
         public void SetConsent_PutFailure_InvokesOnErrorWithConsentSyncFailed()
         {
             var handler = new CapturingHandler { Status = HttpStatusCode.InternalServerError };

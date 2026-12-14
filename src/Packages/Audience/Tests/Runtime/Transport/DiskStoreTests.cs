@@ -137,6 +137,19 @@ namespace Immutable.Audience.Tests
         }
 
         [Test]
+        public void DeleteAll_AlsoRemovesAHalfWrittenEventFile()
+        {
+            _store.Write("{\"event\":\"done\"}");
+            var queueDir = AudiencePaths.QueueDir(_testDir);
+            var stray = Path.Combine(queueDir, "1_abandoned.json.tmp");
+            File.WriteAllText(stray, "{}");
+
+            _store.DeleteAll();
+
+            Assert.IsEmpty(Directory.GetFiles(queueDir), "a write that never finished holds an event too");
+        }
+
+        [Test]
         public void Count_ReflectsNumberOfFilesOnDisk()
         {
             Assert.AreEqual(0, _store.Count());

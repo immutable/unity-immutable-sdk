@@ -257,6 +257,9 @@ namespace Immutable.Audience
 
         // ---- Identity ----
 
+        internal static string IdentityResetFailed(Exception ex) =>
+            $"Identity reset: failed to delete the identity file. {ex.GetType().Name}: {ex.Message}";
+
         internal static string IdentityRotateFailed(Exception ex) =>
             $"RotateAnonymousId: failed to rewrite identity file. {ex.GetType().Name}: {ex.Message}";
 
