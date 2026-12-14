@@ -127,6 +127,23 @@ namespace Immutable.Audience
         internal static string ShutdownFlushThrew(Exception ex) =>
             $"Shutdown flush threw: {ex.GetType().Name}: {ex.Message}";
 
+        // Consent sync
+
+        internal static string ConsentSyncWriteFailed(Exception ex) =>
+            $"Consent sync: could not save the call to disk. {ex.GetType().Name}: {ex.Message}. " +
+            "It is still sent in this run but will not survive a restart.";
+
+        internal static string ConsentSyncFileUnreadable(string path, Exception ex) =>
+            $"Consent sync: could not read {path}. {ex.GetType().Name}: {ex.Message}. " +
+            "Sending is paused so calls keep their order; they stay on disk for the next launch.";
+
+        internal static string ConsentSyncFileDropped(string path, string reason) =>
+            $"Consent sync: dropped {path} ({reason}).";
+
+        internal static string ConsentSyncPumpFailed(Exception ex) =>
+            $"Consent sync stopped unexpectedly. {ex.GetType().Name}: {ex.Message}. " +
+            "Unsent calls stay on disk and are retried at the next launch.";
+
         // ---- onError handler swallow ----
 
         internal static string OnErrorThrew(Exception ex) =>
