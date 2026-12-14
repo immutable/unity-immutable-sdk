@@ -34,7 +34,7 @@ jobs:
           fi
           git fetch origin ${{ github.base_ref }} --depth=1
           if git diff --name-only origin/${{ github.base_ref }}...HEAD \
-              | grep -E '^(src/Packages/Audience/|examples/audience/|\.github/workflows/test-audience-sample-app\.yml)' \
+              | grep -E '^(src/Packages/Audience/|examples/audience/|\.github/workflows/test-audience-sample-app\.yml|\.github/audience-build-budget\.json)' \
               | grep -qvE '\.(md|txt)$'; then
             echo "audience=true" >> "$GITHUB_OUTPUT"
           else
