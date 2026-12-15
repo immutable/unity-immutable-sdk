@@ -56,7 +56,7 @@ namespace Immutable.Audience.Samples.SampleApp
         private Toggle _debug, _enableMobileAttribution;
         private Toggle _autoScenes, _autoFirstLaunch, _autoAppUpdated, _autoButtonClicks;
         private Label _autoSummary;
-        private Button _btnInit, _btnFlush, _btnReset, _btnShutdown, _btnRequestAtt;
+        private Button _btnInit, _btnFlush, _btnReset, _btnErase, _btnShutdown, _btnRequestAtt;
 
         // ---- UXML element fields (Consent tab) ----
 
@@ -209,6 +209,7 @@ namespace Immutable.Audience.Samples.SampleApp
 
             _btnFlush       = Require<Button>("btn-flush");
             _btnReset       = Require<Button>("btn-reset");
+            _btnErase       = Require<Button>("btn-erase");
             _btnShutdown    = Require<Button>("btn-shutdown");
             _btnRequestAtt  = Require<Button>("btn-request-att");
 
@@ -343,6 +344,7 @@ namespace Immutable.Audience.Samples.SampleApp
 
             _btnFlush.clicked += async () => await OnFlushAsync();
             _btnReset.clicked += OnReset;
+            _btnErase.clicked += OnEraseAndStop;
             _btnShutdown.clicked += OnShutdown;
             _btnRequestAtt.clicked += async () => await OnRequestAttAsync();
             _btnIdentify.clicked += OnIdentify;
@@ -645,7 +647,7 @@ namespace Immutable.Audience.Samples.SampleApp
 
         private void RefreshInitState()
         {
-            foreach (var b in new[] { _btnFlush, _btnReset, _btnShutdown, _btnCustomEvent, _btnIdentify, _btnIdentifyTraits })
+            foreach (var b in new[] { _btnFlush, _btnReset, _btnErase, _btnShutdown, _btnCustomEvent, _btnIdentify, _btnIdentifyTraits })
                 b.SetEnabled(_initialised);
             foreach (var p in _consentPills.Values) p.SetEnabled(_initialised);
             foreach (var btn in _typedEventsHost.Query<Button>().ToList()) btn.SetEnabled(_initialised);

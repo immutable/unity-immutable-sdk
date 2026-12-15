@@ -811,7 +811,8 @@ namespace Immutable.Audience
         /// Consent is recorded when an event is captured. Setting
         /// <see cref="ConsentLevel.None"/> ends the session and deletes the
         /// anonymous id and the device id, but events already queued keep the
-        /// level they were captured with and are still sent. Dropping below
+        /// level they were captured with and are still sent (use
+        /// <see cref="EraseAndStop"/> to drop them too). Dropping below
         /// <see cref="ConsentLevel.Full"/> also deletes the cached Android
         /// advertising id and install referrer. Raising consent during a run
         /// does not add advertising ids until the next launch, because they
@@ -887,17 +888,7 @@ namespace Immutable.Audience
             }
 
             // Phase 2 outside _initLock.
-            try
-            {
-                // PersistentDataPath validated non-null in Init; compiler can't propagate that.
-                ConsentStore.Save(config.PersistentDataPath!, level);
-            }
-            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
-            {
-                Log.Warn(AudienceLogs.ConsentPersistFailed(ex));
-                NotifyErrorCallback(config.OnError, AudienceErrorCode.ConsentPersistFailed,
-                    $"Consent persist failed: {ex.Message}");
-            }
+            PersistConsent(config, level);
 
             if (level == ConsentLevel.None)
             {
@@ -918,6 +909,69 @@ namespace Immutable.Audience
             if (level != ConsentLevel.None) SendPendingAutocapture();
 
             SyncConsentToBackend(level, anonymousIdForPut);
+        }
+
+        /// <summary>
+        /// Stops tracking and forgets the player: consent becomes
+        /// <see cref="ConsentLevel.None"/> (the backend is told, unless consent was
+        /// already None), the anonymous id
+        /// and device id are deleted and every unsent event is dropped. Use for an
+        /// in-game "delete my data" control. Call <see cref="FlushAsync"/> first
+        /// to keep queued events.
+        /// </summary>
+        /// <remarks>
+        /// Does nothing before <see cref="Init"/>, and is safe to call again or
+        /// when consent is already <see cref="ConsentLevel.None"/>. A batch
+        /// already on its way to the network cannot be recalled. Deleting is best
+        /// effort: a file the OS refuses to delete (for example a locked file) stays
+        /// on disk and no error is raised. To log a player
+        /// out and keep tracking, use <see cref="Reset"/>.
+        /// </remarks>
+        public static void EraseAndStop()
+        {
+            EventQueue? queue;
+            AudienceConfig? config;
+            lock (_initLock)
+            {
+                if (!_initialized) return;
+                queue = _queue;
+                config = _config;
+            }
+            if (config == null) return;
+
+            // Purges before the flip to drop what is already queued before SetConsent does its
+            // I/O, and after it for events tracked in between. Queue and config are held
+            // here because an OnError callback inside SetConsent may call Shutdown.
+            queue?.PurgeAll();
+            SetConsent(ConsentLevel.None);
+            if (_state.Level != ConsentLevel.None) return; // another thread raised consent again
+
+            queue?.PurgeAll();
+            _pendingAutocapture.Clear();
+
+            // SetConsent returns early when consent is already None, so the wipe cannot be left to it.
+            Identity.Reset(config.PersistentDataPath!);
+            CachedAdIds.DeleteForLevel(config.PersistentDataPath!, ConsentLevel.None);
+
+            // Consent that was never saved (Init at None, no SetConsent yet) is not
+            // persisted by SetConsent, so an explicit erase has to save it.
+            if (ConsentStore.Load(config.PersistentDataPath!) != ConsentLevel.None)
+                PersistConsent(config, ConsentLevel.None);
+        }
+
+        private static void PersistConsent(AudienceConfig config, ConsentLevel level)
+        {
+            try
+            {
+                // PersistentDataPath validated non-null in Init; compiler can't propagate that.
+                ConsentStore.Save(config.PersistentDataPath!, level);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                Log.Warn(AudienceLogs.ConsentPersistFailed(ex));
+                NotifyErrorCallback(config.OnError, AudienceErrorCode.ConsentPersistFailed,
+                    $"Consent persist failed: {ex.Message}");
+            }
         }
 
         // PUT /v1/audience/tracking-consent. The call is saved to disk first and kept until

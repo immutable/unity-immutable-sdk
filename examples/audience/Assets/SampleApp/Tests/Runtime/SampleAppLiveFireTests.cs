@@ -390,6 +390,23 @@ namespace Immutable.Audience.Samples.SampleApp.Tests
         }
 
         [UnityTest]
+        public IEnumerator EraseAndStop_ClearsQueueAndStopsTracking()
+        {
+            yield return LoadAndInit();
+
+            _root!.Q<Button>(SampleAppUi.Buttons.TypedEvent("progression")).Click();
+            yield return null;
+
+            _root.Q<Button>(SampleAppUi.Buttons.Erase).Click();
+            yield return SampleAppTestHelpers.WaitForLogEntry(_root, SampleAppUi.LogLabels.EraseAndStop, LogLevels.Ok, 5f);
+
+            Assert.AreEqual(ConsentLevel.None, ImmutableAudience.CurrentConsent);
+            Assert.AreEqual(0, ImmutableAudience.QueueSize, "EraseAndStop must drop the queued event");
+
+            yield return FlushAndAssertNoErrors();
+        }
+
+        [UnityTest]
         public IEnumerator ReInit_AfterShutdown_AcceptsTrack()
         {
             // Shutdown clears _initialised; the same player must accept a

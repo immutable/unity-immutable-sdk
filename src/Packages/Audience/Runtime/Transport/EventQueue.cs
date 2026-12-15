@@ -106,8 +106,8 @@ namespace Immutable.Audience
             DrainMemoryToDisk();
         }
 
-        // Discards every pending event, in-memory and on disk. Used on
-        // Reset (logout) to drop the previous user's unsent events.
+        // Discards every pending event, in-memory and on disk. Used on Reset (logout)
+        // and EraseAndStop to drop unsent events.
         internal void PurgeAll()
         {
             // Hold _drainLock so the background drain can't sneak a TryDequeue'd

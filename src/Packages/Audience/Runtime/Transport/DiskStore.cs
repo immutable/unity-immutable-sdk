@@ -115,12 +115,16 @@ namespace Immutable.Audience
 
         internal void DeleteAll()
         {
-            string[] paths;
-            try { paths = Directory.GetFiles(_queueDir, "*.json"); }
-            catch (DirectoryNotFoundException) { return; }
+            // .json.tmp: a write that did not finish. Never read as an event, but it holds one.
+            foreach (var pattern in new[] { "*.json", "*.json.tmp" })
+            {
+                string[] paths;
+                try { paths = Directory.GetFiles(_queueDir, pattern); }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { return; }
 
-            foreach (var path in paths)
-                TryDelete(path);
+                foreach (var path in paths)
+                    TryDelete(path);
+            }
         }
 
     }

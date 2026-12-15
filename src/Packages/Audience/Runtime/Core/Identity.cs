@@ -131,7 +131,7 @@ namespace Immutable.Audience
             }
         }
 
-        // Full wipe: clears both IDs and deletes the file. Called on SetConsent(None).
+        // Full wipe: clears both IDs and deletes the file. Called on SetConsent(None) and EraseAndStop.
         internal static void Reset(string persistentDataPath)
         {
             lock (_sync)
@@ -140,8 +140,16 @@ namespace Immutable.Audience
                 _cachedDeviceId = null;
 
                 var filePath = AudiencePaths.IdentityFile(persistentDataPath);
-                try { File.Delete(filePath); }
-                catch (Exception ex) when (ex is FileNotFoundException || ex is DirectoryNotFoundException) { }
+                // The .tmp holds the same ids when a write did not finish.
+                foreach (var path in new[] { filePath, filePath + ".tmp" })
+                {
+                    try { File.Delete(path); }
+                    catch (DirectoryNotFoundException) { }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                    {
+                        Log.Warn(AudienceLogs.IdentityResetFailed(ex));
+                    }
+                }
             }
         }
 

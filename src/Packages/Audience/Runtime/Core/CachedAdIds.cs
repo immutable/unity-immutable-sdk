@@ -22,8 +22,11 @@ namespace Immutable.Audience
         {
             lock (Gate)
             {
+                // .tmp: a write that did not finish holds the same value.
                 TryDelete(AudiencePaths.GAIDFile(persistentDataPath));
+                TryDelete(AudiencePaths.GAIDFile(persistentDataPath) + ".tmp");
                 TryDelete(AudiencePaths.InstallReferrerFile(persistentDataPath));
+                TryDelete(AudiencePaths.InstallReferrerFile(persistentDataPath) + ".tmp");
                 if (level == ConsentLevel.None)
                     TryDelete(AudiencePaths.AttStatusFile(persistentDataPath));
             }

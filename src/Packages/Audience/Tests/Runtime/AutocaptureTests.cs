@@ -462,6 +462,18 @@ namespace Immutable.Audience.Tests
         }
 
         [Test]
+        public void EraseAndStop_DropsAHeldFirstLaunch()
+        {
+            UseVersion("1.0.0");
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.None));
+
+            ImmutableAudience.EraseAndStop();
+            ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+
+            Assert.IsEmpty(Blobs("first_launch"), "a launch held before the erase is an unsent event and must go with it");
+        }
+
+        [Test]
         public void Init_HeldFirstLaunch_RespectsTheGroupSwitchWhenConsentArrives()
         {
             UseVersion("1.0.0");
