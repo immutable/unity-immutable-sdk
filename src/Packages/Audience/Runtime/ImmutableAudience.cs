@@ -961,18 +961,29 @@ namespace Immutable.Audience
 
         private static void PersistConsent(AudienceConfig config, ConsentLevel level)
         {
+            // PersistentDataPath validated non-null in Init; compiler can't propagate that.
+            var path = config.PersistentDataPath!;
             try
             {
-                // PersistentDataPath validated non-null in Init; compiler can't propagate that.
-                ConsentStore.Save(config.PersistentDataPath!, level);
+                ConsentStore.Save(path, level);
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
+                // A level that cannot be saved must not leave an older, more permissive one for the next
+                // launch. A .tmp at or below this level stays and wins. The stale .tmp goes first because it
+                // would beat the overwrite; Clear is the last resort and leaves config.Consent to apply.
+                if (LoadsMorePermissiveThan(path, level)) ConsentStore.RemoveUnfinishedWrite(path);
+                if (LoadsMorePermissiveThan(path, level)) ConsentStore.TryOverwrite(path, level);
+                if (LoadsMorePermissiveThan(path, level)) ConsentStore.Clear(path);
+
                 Log.Warn(AudienceLogs.ConsentPersistFailed(ex));
                 NotifyErrorCallback(config.OnError, AudienceErrorCode.ConsentPersistFailed,
                     $"Consent persist failed: {ex.Message}");
             }
         }
+
+        private static bool LoadsMorePermissiveThan(string persistentDataPath, ConsentLevel level) =>
+            ConsentStore.Load(persistentDataPath) > level;
 
         // PUT /v1/audience/tracking-consent. The call is saved to disk first and kept until
         // the backend answers 2xx, so it survives being offline or the game closing.

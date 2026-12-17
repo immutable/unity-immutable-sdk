@@ -118,7 +118,7 @@ namespace Immutable.Audience
 
         internal static string ConsentPersistFailed(Exception ex) =>
             $"SetConsent: failed to persist consent level. {ex.GetType().Name}: {ex.Message}. " +
-            "In-memory level is updated but will revert on next launch.";
+            "In-memory level is updated but may revert on next launch.";
 
         internal static string ShutdownFlushExceeded(int timeoutMs) =>
             $"Shutdown flush exceeded {timeoutMs}ms. Abandoning. " +

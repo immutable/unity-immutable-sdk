@@ -1905,6 +1905,162 @@ namespace Immutable.Audience.Tests
                 "persisted consent must override the config default after restart");
         }
 
+        [Test]
+        public void Init_WhenOnlyTheTmpFileIsLeft_UsesItInsteadOfTheConfigDefault()
+        {
+            // A save interrupted after the old file was gone: the new level lives only in the .tmp.
+            Directory.CreateDirectory(AudiencePaths.AudienceDir(_testDir));
+            File.WriteAllText(AudiencePaths.ConsentFile(_testDir) + ".tmp", "0");
+
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Full));
+
+            Assert.AreEqual(ConsentLevel.None, ImmutableAudience.CurrentConsent);
+        }
+
+        [Test]
+        public void SetConsent_DowngradeThatCannotBeSaved_OverwritesTheOlderLevelInPlace()
+        {
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Full));
+            ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+            Assert.AreEqual(ConsentLevel.Anonymous, ConsentStore.Load(_testDir), "precondition: Anonymous is saved");
+
+            // A folder where the .tmp goes makes the write fail, even for root.
+            Directory.CreateDirectory(AudiencePaths.ConsentFile(_testDir) + ".tmp");
+            ImmutableAudience.SetConsent(ConsentLevel.None);
+
+            Assert.AreEqual(ConsentLevel.None, ConsentStore.Load(_testDir),
+                "the player's level is kept, not the older Anonymous");
+            ImmutableAudience.Shutdown();
+
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Full));
+            Assert.AreEqual(ConsentLevel.None, ImmutableAudience.CurrentConsent,
+                "the config default (Full) must not apply while the file can still be written");
+        }
+
+        [Test]
+        public void SetConsent_FailedSave_DoesNotBringBackAStaleMorePermissiveTmp()
+        {
+            var consentFile = AudiencePaths.ConsentFile(_testDir);
+            var tmpFile = consentFile + ".tmp";
+            Directory.CreateDirectory(AudiencePaths.AudienceDir(_testDir));
+            IgnoreUnlessReadOnlyFilesCannotBeWrittenOrDeleted();
+            File.WriteAllText(consentFile, "1");
+            File.WriteAllText(tmpFile, "2"); // an upgrade to Full whose replace never finished
+            File.SetAttributes(tmpFile, FileAttributes.ReadOnly); // the next write to it fails
+            try
+            {
+                ImmutableAudience.Init(MakeConfig(ConsentLevel.Anonymous));
+                Assert.AreEqual(ConsentLevel.Full, ImmutableAudience.CurrentConsent,
+                    "precondition: the whole .tmp wins at Init");
+
+                ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+                ImmutableAudience.Shutdown();
+
+                ImmutableAudience.Init(MakeConfig(ConsentLevel.Full));
+                Assert.AreEqual(ConsentLevel.Anonymous, ImmutableAudience.CurrentConsent,
+                    "the stale Full in the .tmp must not come back after the downgrade failed to save");
+            }
+            finally
+            {
+                if (File.Exists(tmpFile)) File.SetAttributes(tmpFile, FileAttributes.Normal);
+            }
+        }
+
+        [Test]
+        public void SetConsent_FailedSave_StaleMorePermissiveTmp_ThenOverwritesTheMainFile()
+        {
+            var consentFile = AudiencePaths.ConsentFile(_testDir);
+            var tmpFile = consentFile + ".tmp";
+            Directory.CreateDirectory(AudiencePaths.AudienceDir(_testDir));
+            IgnoreUnlessReadOnlyFilesCannotBeWrittenOrDeleted();
+            File.WriteAllText(consentFile, "2");
+            File.WriteAllText(tmpFile, "2");
+            File.SetAttributes(tmpFile, FileAttributes.ReadOnly); // the next write to it fails
+            try
+            {
+                ImmutableAudience.Init(MakeConfig(ConsentLevel.Anonymous));
+                Assert.AreEqual(ConsentLevel.Full, ImmutableAudience.CurrentConsent,
+                    "precondition: the whole .tmp wins at Init");
+
+                ImmutableAudience.SetConsent(ConsentLevel.None);
+
+                Assert.IsFalse(File.Exists(tmpFile), "the stale .tmp would beat the overwrite");
+                Assert.AreEqual(ConsentLevel.None, ConsentStore.Load(_testDir));
+                ImmutableAudience.Shutdown();
+
+                ImmutableAudience.Init(MakeConfig(ConsentLevel.Full));
+                Assert.AreEqual(ConsentLevel.None, ImmutableAudience.CurrentConsent);
+            }
+            finally
+            {
+                if (File.Exists(tmpFile)) File.SetAttributes(tmpFile, FileAttributes.Normal);
+            }
+        }
+
+        [Test]
+        public void SetConsent_WhenNothingCanBeSaved_ClearsTheFileSoTheConfigDefaultApplies()
+        {
+            var consentFile = AudiencePaths.ConsentFile(_testDir);
+            Directory.CreateDirectory(AudiencePaths.AudienceDir(_testDir));
+            IgnoreUnlessReadOnlyFilesCannotBeWrittenOrDeleted();
+            File.WriteAllText(consentFile, "1");
+            File.SetAttributes(consentFile, FileAttributes.ReadOnly); // the overwrite fails
+            Directory.CreateDirectory(consentFile + ".tmp"); // the .tmp write fails, even for root
+            try
+            {
+                ImmutableAudience.Init(MakeConfig(ConsentLevel.Full));
+                Assert.AreEqual(ConsentLevel.Anonymous, ImmutableAudience.CurrentConsent,
+                    "precondition: the saved Anonymous beats the config default");
+
+                ImmutableAudience.SetConsent(ConsentLevel.None);
+
+                Assert.IsFalse(File.Exists(consentFile), "the older Anonymous must not stay");
+                Assert.IsNull(ConsentStore.Load(_testDir));
+                ImmutableAudience.Shutdown();
+
+                ImmutableAudience.Init(MakeConfig(ConsentLevel.Full));
+                Assert.AreEqual(ConsentLevel.Full, ImmutableAudience.CurrentConsent,
+                    "with nothing saved, AudienceConfig.Consent applies, even above the level that failed to save");
+            }
+            finally
+            {
+                if (File.Exists(consentFile)) File.SetAttributes(consentFile, FileAttributes.Normal);
+            }
+        }
+
+        private void IgnoreUnlessReadOnlyFilesCannotBeWrittenOrDeleted()
+        {
+            var probe = Path.Combine(_testDir, "probe");
+            File.WriteAllText(probe, "x");
+            File.SetAttributes(probe, FileAttributes.ReadOnly);
+            try
+            {
+                try
+                {
+                    File.WriteAllText(probe, "y");
+                    Assert.Ignore("read-only files are writable here (running as root?)");
+                }
+                catch (UnauthorizedAccessException) { }
+
+                try
+                {
+                    File.Delete(probe);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    Assert.Ignore("read-only files cannot be deleted here (Windows)");
+                }
+            }
+            finally
+            {
+                if (File.Exists(probe))
+                {
+                    File.SetAttributes(probe, FileAttributes.Normal);
+                    File.Delete(probe);
+                }
+            }
+        }
+
         // -----------------------------------------------------------------
         // game_launch auto-fire
         // -----------------------------------------------------------------
