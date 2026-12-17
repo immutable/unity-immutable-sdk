@@ -93,8 +93,10 @@ namespace Immutable.Audience
         /// Failed to persist the consent level to disk.
         /// </summary>
         /// <remarks>
-        /// The in-memory level is still applied but will revert on next
-        /// launch.
+        /// The in-memory level is still applied but may revert on next
+        /// launch. If nothing can be saved, the next launch uses
+        /// <see cref="AudienceConfig.Consent"/>, which may be higher than the
+        /// player's choice.
         /// </remarks>
         ConsentPersistFailed
     }
