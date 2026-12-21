@@ -207,6 +207,23 @@ jobs:
           AUDIENCE_SCRIPTING_BACKEND: ${{ matrix.backend }}
         run: ${{ matrix.platform.run_playmode_script }}
 
+      # The runner scripts mask too, but a cancelled run never reaches that point
+      # and the upload below still publishes unity.log. It is the only uploaded
+      # file that holds the license lines. A failed mask fails the step.
+      - name: Mask license token and serial in Unity log (Linux)
+        if: always() && matrix.platform.target == 'StandaloneLinux64'
+        # The container runs as root, so it owns unity.log.
+        run: sudo -n .github/scripts/audience/mask-license-token.sh artifacts/unity.log
+
+      - name: Mask license token and serial in Unity log (macOS)
+        if: always() && matrix.platform.target == 'StandaloneOSX'
+        run: .github/scripts/audience/mask-license-token.sh artifacts/unity.log
+
+      - name: Mask license token and serial in Unity log (Windows)
+        if: always() && matrix.platform.target == 'StandaloneWindows64'
+        shell: pwsh
+        run: .github/scripts/audience/mask-license-token.ps1 artifacts/unity.log
+
       - name: Publish test report
         uses: dorny/test-reporter@v3
         if: always()
@@ -345,6 +362,10 @@ jobs:
           path: ios-derived/Build/Products/Release-iphoneos/*.app
           if-no-files-found: error
 
+      - name: Mask license token and serial in Unity log
+        if: always()
+        run: .github/scripts/audience/mask-license-token.sh ios-unity-build.log
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -395,6 +416,10 @@ jobs:
           name: build-size-macOS
           path: examples/audience/Builds/macOS/AudienceSample.app
           if-no-files-found: error
+
+      - name: Mask license token and serial in Unity log
+        if: always()
+        run: .github/scripts/audience/mask-license-token.sh macos-build.log
 
       - uses: actions/upload-artifact@v4
         if: always()
