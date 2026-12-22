@@ -9,6 +9,8 @@ LOG=/github/workspace/artifacts/unity.log
 ACTIVATION_LOG=/tmp/audience-unity-activation.log
 RESULTS=/github/workspace/artifacts/test-results.xml
 PROJECT=/github/workspace/examples/audience
+# Unity prints a license token prefix and serial into its log; the logs are public.
+MASK="$(dirname "$0")/mask-license-token.sh"
 
 test_rc=1
 
@@ -17,7 +19,7 @@ activate_license() {
     -username "$UNITY_EMAIL" \
     -password "$UNITY_PASSWORD" \
     -serial   "$UNITY_SERIAL" \
-    -logFile - 2>&1 | tee "$ACTIVATION_LOG" || true
+    -logFile - 2>&1 | "$MASK" | tee "$ACTIVATION_LOG" || true
 
   if grep -qE "License activation has failed|\[Licensing::Client\] Error: Code [0-9]+" "$ACTIVATION_LOG"; then
     echo "::error::Unity license activation failed."
@@ -30,6 +32,15 @@ activate_license() {
 }
 
 run_tests_with_watchdog() {
+  # Unity logs to stdout and the mask writes the artifact, so no unmasked copy is
+  # ever on disk, even if the run is killed midway. Unity gets a fifo rather than
+  # a pipeline so $! is Unity's own pid, whose exit code the script reports.
+  local pipe
+  pipe="$(mktemp -u /tmp/audience-unity-log.XXXXXX)"
+  mkfifo "$pipe"
+  "$MASK" <"$pipe" | tee "$LOG" &
+  local sink_pid=$!
+
   # xvfb-run gives Unity a virtual X display. UI Toolkit needs GLX + render;
   # llvmpipe in the image provides software OpenGL so no GPU is needed.
   # -force-glcore skips the Unity 6 Vulkan init and matches the Unity 2021.3 default path.
@@ -44,11 +55,8 @@ run_tests_with_watchdog() {
       -runTests \
       -testPlatform StandaloneLinux64 \
       -testResults "$RESULTS" \
-      -logFile "$LOG" &
+      -logFile - >"$pipe" 2>&1 &
   local unity_pid=$!
-
-  # Mirror Unity log to job stdout while the editor is alive.
-  tail --pid=$unity_pid -F "$LOG" 2>/dev/null &
 
   # Watchdog (vs fixed timeout) because per-version run length varies wildly:
   # Unity 2021.3 cells finish in ~2 min, Unity 6 in ~22 min, and Unity 6 has a
@@ -89,6 +97,13 @@ run_tests_with_watchdog() {
 
   wait "$unity_pid" 2>/dev/null
   test_rc=$?
+  # A child that outlived Unity can hold the pipe open, so the wait is bounded.
+  for _ in 1 2 3 4 5; do
+    kill -0 "$sink_pid" 2>/dev/null || break
+    sleep 1
+  done
+  kill "$sink_pid" 2>/dev/null
+  rm -f "$pipe"
   if [ "$kill_reason" = "hard-cap-40m" ]; then
     echo "::warning::Unity hit the 40 min hard cap without logging \"Test run completed\". Inspect Player.log."
   fi
@@ -96,17 +111,20 @@ run_tests_with_watchdog() {
 
 capture_player_log() {
   # Player runs in a separate process from the editor; copy its Player.log so
-  # HTTP traces and OnError fires are captured. Glob across companies / products.
-  find /root/.config/unity3d -name "Player.log" 2>/dev/null | while IFS= read -r f; do
-    co=$(basename "$(dirname "$(dirname "$f")")")
-    pr=$(basename "$(dirname "$f")")
-    cp "$f" "/github/workspace/artifacts/Player-${co}-${pr}.log" 2>/dev/null || true
-  done
+  # HTTP traces and OnError fires are captured. Only this project's own folder,
+  # because the artifact is public. Unity rewrites some characters in these
+  # names, so a rename can miss the log, but it never copies another product's.
+  local settings="$PROJECT/ProjectSettings/ProjectSettings.asset" co pr
+  co="$(sed -n 's/^  companyName: //p' "$settings" 2>/dev/null | tr -d '\r')"
+  pr="$(sed -n 's/^  productName: //p' "$settings" 2>/dev/null | tr -d '\r')"
+  if [ -n "$co" ] && [ -n "$pr" ]; then
+    cp "/root/.config/unity3d/$co/$pr/Player.log" "/github/workspace/artifacts/Player-${co}-${pr}.log" 2>/dev/null || true
+  fi
 }
 
 return_license() {
   # Always return the seat to keep the activation pool from exhausting on reruns.
-  unity-editor -batchmode -nographics -quit -returnlicense -logFile - 2>&1 || true
+  unity-editor -batchmode -nographics -quit -returnlicense -logFile - 2>&1 | "$MASK" || true
 }
 
 activate_license

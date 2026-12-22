@@ -11,7 +11,9 @@
 # player ties up the shared runner for less time. Before the kill, the watchdog
 # prints diagnostics (capped at 35 s) of the stalled player and the Mac. The
 # logs are public, so apart from the job's own paths, nothing names an app,
-# display, user or what blocks sleep, and UUIDs and emails are masked.
+# display, user or what blocks sleep, and UUIDs and emails are masked. Unity's
+# license access token prefix is masked in the log and the artifact, and only
+# this project's own Player.log is copied.
 
 set -uo pipefail
 
@@ -36,17 +38,22 @@ workspace_players() {
   done
 }
 
+# The license client is started by whichever editor needs it first and serves
+# the other jobs on this runner too, so it is never stopped here.
 descendants() {
   local child
   for child in $(pgrep -P "$1" 2>/dev/null); do
+    case "$(ps -p "$child" -o comm= 2>/dev/null)" in *Licensing*) continue ;; esac
     echo "$child"
     descendants "$child"
   done
 }
 
+# Fixed string match: the workspace path is not a regular expression.
 workspace_pids() {
   local pid
-  for pid in $(pgrep -f -- "-testResults $RESULTS" 2>/dev/null); do
+  for pid in $(pgrep -f -- "-testResults" 2>/dev/null); do
+    case "$(ps -p "$pid" -o command= 2>/dev/null)" in *"-testResults $RESULTS"*) ;; *) continue ;; esac
     echo "$pid"
     descendants "$pid"
   done
@@ -72,30 +79,50 @@ stop_workspace_processes() {
 # player connection ports, so the next player never reports back.
 stop_workspace_processes
 
+diag_child=""
+diag_out=""
+
+# Stops what a cut-off diag left running and removes its output file.
+# shellcheck disable=SC2317,SC2329  # called from a trap
+diag_cleanup() {
+  local p
+  if [ -n "$diag_child" ]; then
+    for p in $(descendants "$diag_child") "$diag_child"; do kill -9 "$p" 2>/dev/null; done
+  fi
+  [ -z "$diag_out" ] || rm -f "$diag_out"
+  diag_child=""
+  diag_out=""
+}
+
 # Runs a command for at most $2 seconds and prints the first ($4 is head) or last
 # ($4 is tail) $3 lines of its output. A failure or a timeout only shortens it.
+# LC_ALL=C keeps invalid UTF-8 in the output from making sed or cut stop early.
 diag() {
-  local title="$1" secs="$2" max="$3" keep="$4" out pid i
+  local title="$1" secs="$2" max="$3" keep="$4" i
   shift 4
-  out="$(mktemp)"
+  diag_out="$(mktemp)"
   echo "::group::diagnostics: $title"
-  (ulimit -f 4096; exec "$@") >"$out" 2>&1 &
-  pid=$!
+  (ulimit -f 4096; LC_ALL=C exec "$@") >"$diag_out" 2>&1 &
+  diag_child=$!
   for ((i = 0; i < secs * 5; i++)); do
-    kill -0 "$pid" 2>/dev/null || break
+    kill -0 "$diag_child" 2>/dev/null || break
     sleep 0.2
   done
-  if kill "$pid" 2>/dev/null; then
+  if kill "$diag_child" 2>/dev/null; then
     sleep 1
-    kill -9 "$pid" 2>/dev/null
+    kill -9 "$diag_child" 2>/dev/null
   fi
-  wait "$pid" 2>/dev/null
+  wait "$diag_child" 2>/dev/null
   # Masking runs before the cut so an ID split at column 300 is not left behind.
-  "$keep" -n "$max" "$out" |
-    sed -E -e 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<uuid>/g' \
+  # The runner also honours the legacy ##[command] form anywhere in a line.
+  "$keep" -n "$max" "$diag_out" |
+    LC_ALL=C sed -E -e 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<uuid>/g' \
       -e 's/[[:alnum:]._%+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}/<email>/g' |
-    cut -c1-300 | sed -E 's/^([^[:alnum:]]*)::/\1%3A%3A/'
-  rm -f "$out"
+    LC_ALL=C cut -c1-300 |
+    LC_ALL=C sed -E -e 's/^([^[:alnum:]]*)::/\1%3A%3A/' -e 's/##\[/# #[/g'
+  rm -f "$diag_out"
+  diag_child=""
+  diag_out=""
   echo "::endgroup::"
   return 0
 }
@@ -112,6 +139,8 @@ assertions_filter='
 # shellcheck disable=SC2016  # the sh -c scripts expand in the child shell
 collect_diagnostics() {
   local player pids
+  # The watchdog stops this subshell at its cap, so the diag in flight must not outlive it.
+  trap 'diag_cleanup; exit 143' TERM
   player="$(workspace_players | head -n 1)"
   pids="$(workspace_pids | sort -un | paste -s -d , -)"
   if [ -n "$player" ]; then
@@ -192,7 +221,8 @@ watchdog_pid=$!
 
 # Tee Unity stdout to artifacts/unity.log so the annotation step has a file
 # to scan; pipefail propagates Unity's exit code through tee. It runs in the
-# background so a cancel signal is handled while waiting.
+# background so a cancel signal is handled while waiting. The license token is
+# masked before tee, so the log and the artifact both lack it.
 (
   {
     "$UNITY_PATH" \
@@ -201,16 +231,36 @@ watchdog_pid=$!
       -runTests \
       -testPlatform "$TARGET" \
       -testResults "$RESULTS" \
-      -logFile - 2>&1 | tee "$LOG"
+      -logFile - 2>&1 | "$(dirname "$0")/mask-license-token.sh" | tee "$LOG"
     unity_rc=${PIPESTATUS[0]}
   } 2>/dev/null
   exit "$unity_rc"
 ) &
-wait $!
-test_rc=$?
+unity_pid=$!
+
+# Waits up to $2 seconds for $1 to exit. Returns 1 if it is still running.
+wait_for_exit() {
+  local i
+  for ((i = 0; i < $2; i++)); do
+    kill -0 "$1" 2>/dev/null || return 0
+    sleep 1
+  done
+  ! kill -0 "$1" 2>/dev/null
+}
+
+# The watchdog fires at timeout_sec and needs up to about 45 s to report and
+# kill. A run that is still not gone after that is abandoned, not waited on.
+if wait_for_exit "$unity_pid" $((timeout_sec + 90)); then
+  wait "$unity_pid"
+  test_rc=$?
+else
+  echo "::error::PlayMode run did not stop after the kill and was abandoned"
+  for pid in $(descendants "$unity_pid") "$unity_pid"; do kill -9 "$pid" 2>/dev/null; done
+  test_rc=124
+fi
 
 if [ -s "$timed_out" ]; then
-  wait "$watchdog_pid" 2>/dev/null
+  wait_for_exit "$watchdog_pid" 60 || kill -9 "$watchdog_pid" 2>/dev/null
   test_rc=124
 else
   kill "$watchdog_pid" 2>/dev/null
@@ -219,12 +269,14 @@ fi
 watchdog_pid=""
 
 # Player runs as a separate process; copy its Player.log so HTTP traces and
-# OnError fires are captured. Glob across companies and products.
-src="$HOME/Library/Logs"
-if [ -d "$src" ]; then
-  find "$src" -name "Player.log" 2>/dev/null | while IFS= read -r f; do
-    cp "$f" "artifacts/Player-$(basename "$(dirname "$f")").log" 2>/dev/null || true
-  done
+# OnError fires are captured. Only this project's own folder: the runner is
+# shared and the artifact is public. Unity rewrites some characters in these
+# names, so a rename can miss the log, but it never copies another product's.
+settings=examples/audience/ProjectSettings/ProjectSettings.asset
+company="$(sed -n 's/^  companyName: //p' "$settings" 2>/dev/null | tr -d '\r')"
+product="$(sed -n 's/^  productName: //p' "$settings" 2>/dev/null | tr -d '\r')"
+if [ -n "$company" ] && [ -n "$product" ]; then
+  cp "$HOME/Library/Logs/$company/$product/Player.log" "artifacts/Player-$product.log" 2>/dev/null || true
 fi
 
 # Promote Unity compile errors to ::error:: annotations. Sanitize '::' so log
