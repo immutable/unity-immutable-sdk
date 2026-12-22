@@ -11,10 +11,12 @@ namespace Immutable.Audience
     // {ticks}_{uuid}.json file inside imtbl_audience/queue/.
     internal sealed class DiskStore
     {
+        private readonly string _persistentDataPath;
         private readonly string _queueDir;
 
         internal DiskStore(string persistentDataPath)
         {
+            _persistentDataPath = persistentDataPath;
             _queueDir = Path.Combine(persistentDataPath, "imtbl_audience", "queue");
             Directory.CreateDirectory(_queueDir);
         }
@@ -43,7 +45,8 @@ namespace Immutable.Audience
         // backend's accepted eventTimestamp window (more than StaleEventDays
         // in the past, or more than MaxClockSkewFutureHours in the future --
         // e.g. from a device with a badly-skewed system clock) are deleted
-        // and excluded: the backend would reject them anyway.
+        // and excluded: the backend would reject them anyway. Files an earlier erase could not
+        // delete (see EraseMarker) are never returned.
         internal IReadOnlyList<string> ReadBatch(int maxSize)
         {
             if (maxSize <= 0)
@@ -63,12 +66,18 @@ namespace Immutable.Audience
             try { paths = Directory.GetFiles(_queueDir, "*.json"); }
             catch (DirectoryNotFoundException) { return Array.Empty<string>(); }
 
+            var erased = EraseMarker.Load(_persistentDataPath);
+            if (erased != null && erased.Unknown) return Array.Empty<string>();
+
             var files = paths.OrderBy(f => Path.GetFileName(f), StringComparer.Ordinal);
 
             foreach (var path in files)
             {
                 if (result.Count >= maxSize)
                     break;
+
+                if (erased != null && erased.QueueFiles.Contains(Path.GetFileName(path)))
+                    continue;
 
                 // Window check: parse ticks from filename prefix
                 var name = Path.GetFileNameWithoutExtension(path);
@@ -105,26 +114,60 @@ namespace Immutable.Audience
             catch (DirectoryNotFoundException) { return 0; }
         }
 
-        private static void TryDelete(string path)
+        // True when the file is gone afterwards (a missing file counts).
+        private static bool TryDelete(string path)
         {
-            try { File.Delete(path); }
-            catch (DirectoryNotFoundException) { }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            try { File.Delete(path); return true; }
+            catch (DirectoryNotFoundException) { return true; }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
         }
 
-        internal void DeleteAll()
+        // True when no event file is left behind. Failures are logged, and the caller decides what to report.
+        // survivors, when given, receives the names of the files that are left.
+        internal bool DeleteAll(EraseMarker? survivors = null)
         {
+            var failed = 0;
             // .json.tmp: a write that did not finish. Never read as an event, but it holds one.
             foreach (var pattern in new[] { "*.json", "*.json.tmp" })
             {
                 string[] paths;
                 try { paths = Directory.GetFiles(_queueDir, pattern); }
-                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { return; }
+                catch (DirectoryNotFoundException) { continue; }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    Log.Warn(AudienceLogs.QueueListFailed(ex));
+                    failed++;
+                    if (survivors != null) survivors.Unknown = true;
+                    continue;
+                }
 
                 foreach (var path in paths)
-                    TryDelete(path);
+                {
+                    if (TryDelete(path)) continue;
+                    failed++;
+                    survivors?.QueueFiles.Add(Path.GetFileName(path));
+                }
             }
+
+            if (failed > 0) Log.Warn(AudienceLogs.QueueDeleteFailed(failed));
+            return failed == 0;
+        }
+
+        // Deletes the files an erase left behind, by name. The names come from a marker that only
+        // accepts bare file names, so none can point outside the queue folder.
+        internal bool DeleteNamed(IEnumerable<string> names, EraseMarker survivors)
+        {
+            var failed = 0;
+            foreach (var name in names)
+            {
+                if (TryDelete(Path.Combine(_queueDir, name))) continue;
+                failed++;
+                survivors.QueueFiles.Add(name);
+            }
+
+            if (failed > 0) Log.Warn(AudienceLogs.QueueDeleteFailed(failed));
+            return failed == 0;
         }
 
     }

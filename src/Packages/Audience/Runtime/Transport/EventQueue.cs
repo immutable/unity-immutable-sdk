@@ -107,8 +107,9 @@ namespace Immutable.Audience
         }
 
         // Discards every pending event, in-memory and on disk. Used on Reset (logout)
-        // and EraseAndStop to drop unsent events.
-        internal void PurgeAll()
+        // and EraseAndStop to drop unsent events. False when a file on disk could not be deleted;
+        // survivors, when given, receives the names of those files.
+        internal bool PurgeAll(EraseMarker? survivors = null)
         {
             // Hold _drainLock so the background drain can't sneak a TryDequeue'd
             // event onto disk after our DeleteAll. See _drainLock declaration for
@@ -116,7 +117,7 @@ namespace Immutable.Audience
             lock (_drainLock)
             {
                 while (_memory.TryDequeue(out _)) { }
-                _store.DeleteAll();
+                return _store.DeleteAll(survivors);
             }
         }
 

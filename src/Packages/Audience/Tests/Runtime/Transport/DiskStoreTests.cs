@@ -150,6 +150,175 @@ namespace Immutable.Audience.Tests
         }
 
         [Test]
+        public void DeleteAll_ReturnsTrue_WhenEverythingIsDeletedOrNothingIsThere()
+        {
+            Assert.IsTrue(_store.DeleteAll(), "an empty queue is erased");
+
+            _store.Write("{\"event\":\"done\"}");
+            File.WriteAllText(Path.Combine(AudiencePaths.QueueDir(_testDir), "1_abandoned.json.tmp"), "{}");
+
+            Assert.IsTrue(_store.DeleteAll());
+            Assert.AreEqual(0, Directory.GetFiles(AudiencePaths.QueueDir(_testDir)).Length);
+        }
+
+        [Test]
+        public void DeleteAll_ReturnsTrue_WhenTheQueueFolderIsGone()
+        {
+            Directory.Delete(AudiencePaths.QueueDir(_testDir), recursive: true);
+
+            Assert.IsTrue(_store.DeleteAll());
+        }
+
+        [TestCase("*.json")]
+        [TestCase("*.json.tmp")]
+        public void DeleteAll_ReturnsFalse_WhenAFileCannotBeDeleted(string pattern)
+        {
+            var queueDir = AudiencePaths.QueueDir(_testDir);
+            var stuck = Path.Combine(queueDir, pattern == "*.json" ? "1_stuck.json" : "1_stuck.json.tmp");
+            File.WriteAllText(stuck, "{}");
+            _store.Write("{\"event\":\"other\"}");
+            TestDefaults.BlockDelete(stuck);
+            try
+            {
+                Assert.IsFalse(_store.DeleteAll());
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(stuck);
+            }
+
+            Assert.IsTrue(File.Exists(stuck), "precondition: the file really could not be deleted");
+            Assert.IsTrue(_store.DeleteAll(), "once the file can be deleted the next erase succeeds");
+        }
+
+        // Files an earlier erase could not delete
+
+        private static string NameOf(string path) => Path.GetFileName(path);
+
+        private string WriteEvent(string json)
+        {
+            _store.Write(json);
+            // File names start with the ticks, so the last one by name is the newest.
+            return Directory.GetFiles(AudiencePaths.QueueDir(_testDir), "*.json")
+                .OrderBy(f => Path.GetFileName(f), StringComparer.Ordinal).Last();
+        }
+
+        [Test]
+        public void ReadBatch_SkipsTheFilesAnEraseLeftBehind()
+        {
+            var stuck = WriteEvent("{\"event\":\"stuck\"}");
+            Thread.Sleep(5);
+            var other = WriteEvent("{\"event\":\"other\"}");
+            var marker = new EraseMarker();
+            marker.QueueFiles.Add(NameOf(stuck));
+            EraseMarker.Save(_testDir, marker);
+
+            var batch = _store.ReadBatch(10);
+
+            CollectionAssert.AreEqual(new[] { other }, batch.ToArray());
+            Assert.IsTrue(File.Exists(stuck), "the file is left alone: not read, not deleted");
+        }
+
+        [Test]
+        public void ReadBatch_SkippedFilesDoNotUseUpTheBatch()
+        {
+            var stuck = WriteEvent("{\"event\":\"stuck\"}");
+            Thread.Sleep(5);
+            var other = WriteEvent("{\"event\":\"other\"}");
+            var marker = new EraseMarker();
+            marker.QueueFiles.Add(NameOf(stuck));
+            EraseMarker.Save(_testDir, marker);
+
+            CollectionAssert.AreEqual(new[] { other }, _store.ReadBatch(1).ToArray());
+        }
+
+        [Test]
+        public void ReadBatch_WithAnUnknownMarker_ReturnsNothing()
+        {
+            WriteEvent("{\"event\":\"a\"}");
+            File.WriteAllText(AudiencePaths.ErasePendingFile(_testDir), "garbage");
+
+            Assert.IsEmpty(_store.ReadBatch(10), "no file can be told apart from a survivor");
+        }
+
+        [Test]
+        public void ReadBatch_WithAMarkerForOtherFiles_ReturnsTheRest()
+        {
+            var file = WriteEvent("{\"event\":\"a\"}");
+            var marker = new EraseMarker { Identity = true };
+            marker.AdIdFiles.Add("gaid");
+            EraseMarker.Save(_testDir, marker);
+
+            CollectionAssert.AreEqual(new[] { file }, _store.ReadBatch(10).ToArray());
+        }
+
+        [Test]
+        public void DeleteAll_NamesTheFilesItCouldNotDelete()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var stuck = Path.Combine(AudiencePaths.QueueDir(_testDir), "1_stuck.json");
+            File.WriteAllText(stuck, "{}");
+            var survivors = new EraseMarker();
+            TestDefaults.BlockDelete(stuck);
+            try
+            {
+                Assert.IsFalse(_store.DeleteAll(survivors));
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(stuck);
+            }
+
+            CollectionAssert.AreEqual(new[] { "1_stuck.json" }, survivors.QueueFiles.ToArray());
+            Assert.IsFalse(survivors.Unknown);
+        }
+
+        [Test]
+        public void DeleteAll_WhenEverythingIsDeleted_NamesNothing()
+        {
+            _store.Write("{\"event\":\"a\"}");
+            var survivors = new EraseMarker();
+
+            Assert.IsTrue(_store.DeleteAll(survivors));
+
+            Assert.IsTrue(survivors.IsEmpty);
+        }
+
+        [Test]
+        public void DeleteNamed_DeletesOnlyTheNamedFiles()
+        {
+            var named = WriteEvent("{\"event\":\"named\"}");
+            Thread.Sleep(5);
+            var other = WriteEvent("{\"event\":\"other\"}");
+            var survivors = new EraseMarker();
+
+            Assert.IsTrue(_store.DeleteNamed(new[] { NameOf(named), "1_missing.json" }, survivors));
+
+            Assert.IsFalse(File.Exists(named));
+            Assert.IsTrue(File.Exists(other), "events queued since the erase are kept");
+            Assert.IsTrue(survivors.IsEmpty);
+        }
+
+        [Test]
+        public void DeleteNamed_NamesTheFilesItCouldNotDelete()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var stuck = WriteEvent("{\"event\":\"stuck\"}");
+            var survivors = new EraseMarker();
+            TestDefaults.BlockDelete(stuck);
+            try
+            {
+                Assert.IsFalse(_store.DeleteNamed(new[] { NameOf(stuck) }, survivors));
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(stuck);
+            }
+
+            CollectionAssert.AreEqual(new[] { NameOf(stuck) }, survivors.QueueFiles.ToArray());
+        }
+
+        [Test]
         public void Count_ReflectsNumberOfFilesOnDisk()
         {
             Assert.AreEqual(0, _store.Count());

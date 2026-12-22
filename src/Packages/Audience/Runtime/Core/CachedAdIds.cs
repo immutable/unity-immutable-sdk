@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace Immutable.Audience
@@ -18,18 +19,48 @@ namespace Immutable.Audience
         // Called with the level the player moved to, which is below Full. The ATT status
         // is not an advertising id and stays until None. install_referrer_sent stays:
         // deleting it would send install_referrer_received again after the next consent.
-        internal static void DeleteForLevel(string persistentDataPath, ConsentLevel level)
+        // False when a file could not be deleted (a missing file counts as deleted);
+        // survivors, when given, receives the names of those files.
+        internal static bool DeleteForLevel(string persistentDataPath, ConsentLevel level, EraseMarker? survivors = null)
         {
             lock (Gate)
             {
                 // .tmp: a write that did not finish holds the same value.
-                TryDelete(AudiencePaths.GAIDFile(persistentDataPath));
-                TryDelete(AudiencePaths.GAIDFile(persistentDataPath) + ".tmp");
-                TryDelete(AudiencePaths.InstallReferrerFile(persistentDataPath));
-                TryDelete(AudiencePaths.InstallReferrerFile(persistentDataPath) + ".tmp");
+                var deleted = TryDelete(AudiencePaths.GAIDFile(persistentDataPath), survivors);
+                deleted &= TryDelete(AudiencePaths.GAIDFile(persistentDataPath) + ".tmp", survivors);
+                deleted &= TryDelete(AudiencePaths.InstallReferrerFile(persistentDataPath), survivors);
+                deleted &= TryDelete(AudiencePaths.InstallReferrerFile(persistentDataPath) + ".tmp", survivors);
                 if (level == ConsentLevel.None)
-                    TryDelete(AudiencePaths.AttStatusFile(persistentDataPath));
+                    deleted &= TryDelete(AudiencePaths.AttStatusFile(persistentDataPath), survivors);
+                return deleted;
             }
+        }
+
+        // Deletes the files an erase left behind, by name. A name is only accepted if it is one of ours.
+        internal static bool DeleteNamed(string persistentDataPath, IEnumerable<string> names, EraseMarker survivors)
+        {
+            lock (Gate)
+            {
+                var deleted = true;
+                foreach (var name in names)
+                    if (IsCachedFileName(name))
+                        deleted &= TryDelete(Path.Combine(AudiencePaths.AudienceDir(persistentDataPath), name), survivors);
+                return deleted;
+            }
+        }
+
+        internal static bool IsCachedFileName(string name)
+        {
+            const string probe = "";
+            foreach (var path in new[]
+            {
+                AudiencePaths.GAIDFile(probe), AudiencePaths.InstallReferrerFile(probe), AudiencePaths.AttStatusFile(probe),
+            })
+            {
+                var file = Path.GetFileName(path);
+                if (name == file || name == file + ".tmp") return true;
+            }
+            return false;
         }
 
         internal static void WriteIfConsented(string persistentDataPath, Action write)
@@ -42,18 +73,22 @@ namespace Immutable.Audience
             }
         }
 
-        private static void TryDelete(string path)
+        private static bool TryDelete(string path, EraseMarker? survivors)
         {
             try
             {
                 File.Delete(path);
+                return true;
             }
             catch (DirectoryNotFoundException)
             {
+                return true;
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
                 Log.Warn(AudienceLogs.CachedAdIdDeleteFailed(Path.GetFileName(path), ex));
+                survivors?.AdIdFiles.Add(Path.GetFileName(path));
+                return false;
             }
         }
     }

@@ -87,6 +87,91 @@ namespace Immutable.Audience.Tests
                 Assert.IsFalse(File.Exists(path), $"{Path.GetFileName(path)} should be deleted {because}");
         }
 
+        [TestCase(ConsentLevel.Anonymous)]
+        [TestCase(ConsentLevel.None)]
+        public void DeleteForLevel_ReturnsTrue_WhenTheFilesAreDeletedOrAbsent(ConsentLevel level)
+        {
+            Assert.IsTrue(CachedAdIds.DeleteForLevel(_testDir, level), "nothing on disk");
+
+            CreateCacheFiles();
+            File.WriteAllText(AudiencePaths.GAIDFile(_testDir) + ".tmp", "0");
+
+            Assert.IsTrue(CachedAdIds.DeleteForLevel(_testDir, level));
+            AssertGone(AdIdFiles, "after DeleteForLevel");
+        }
+
+        [TestCase("gaid", ConsentLevel.Anonymous)]
+        [TestCase("gaid.tmp", ConsentLevel.Anonymous)]
+        [TestCase("install_referrer", ConsentLevel.Anonymous)]
+        [TestCase("install_referrer.tmp", ConsentLevel.Anonymous)]
+        [TestCase("att_status", ConsentLevel.None)]
+        public void DeleteForLevel_ReturnsFalse_WhenAFileCannotBeDeleted(string name, ConsentLevel level)
+        {
+            // A folder where the file should be: File.Delete refuses it on every platform.
+            Directory.CreateDirectory(Path.Combine(AudiencePaths.AudienceDir(_testDir), name));
+
+            Assert.IsFalse(CachedAdIds.DeleteForLevel(_testDir, level));
+        }
+
+        [Test]
+        public void DeleteForLevel_IgnoresTheAttStatusBelowNone()
+        {
+            Directory.CreateDirectory(AudiencePaths.AttStatusFile(_testDir));
+
+            Assert.IsTrue(CachedAdIds.DeleteForLevel(_testDir, ConsentLevel.Anonymous),
+                "the ATT status is kept until None, so a stuck one is not a failure");
+        }
+
+        [Test]
+        public void DeleteForLevel_NamesTheFilesItCouldNotDelete()
+        {
+            // A folder where the file should be: File.Delete refuses it on every platform.
+            Directory.CreateDirectory(AudiencePaths.GAIDFile(_testDir));
+            Directory.CreateDirectory(AudiencePaths.InstallReferrerFile(_testDir) + ".tmp");
+            var survivors = new EraseMarker();
+
+            Assert.IsFalse(CachedAdIds.DeleteForLevel(_testDir, ConsentLevel.None, survivors));
+
+            CollectionAssert.AreEquivalent(new[] { "gaid", "install_referrer.tmp" }, survivors.AdIdFiles);
+            Assert.IsEmpty(survivors.QueueFiles);
+            Assert.IsFalse(survivors.Identity);
+        }
+
+        [Test]
+        public void DeleteNamed_DeletesOnlyTheNamedFiles()
+        {
+            CreateCacheFiles();
+            var survivors = new EraseMarker();
+
+            Assert.IsTrue(CachedAdIds.DeleteNamed(_testDir, new[] { "gaid", "missing_is_not_ours" }, survivors));
+
+            Assert.IsFalse(File.Exists(AudiencePaths.GAIDFile(_testDir)));
+            Assert.IsTrue(File.Exists(AudiencePaths.InstallReferrerFile(_testDir)), "not named, so kept");
+            Assert.IsTrue(survivors.IsEmpty);
+        }
+
+        [Test]
+        public void DeleteNamed_NeverDeletesAFileThatIsNotACachedId()
+        {
+            Directory.CreateDirectory(AudiencePaths.AudienceDir(_testDir));
+            File.WriteAllText(AudiencePaths.ConsentFile(_testDir), "1");
+
+            CachedAdIds.DeleteNamed(_testDir, new[] { "consent", "../consent" }, new EraseMarker());
+
+            Assert.IsTrue(File.Exists(AudiencePaths.ConsentFile(_testDir)));
+        }
+
+        [Test]
+        public void DeleteNamed_NamesTheFilesItCouldNotDelete()
+        {
+            Directory.CreateDirectory(AudiencePaths.GAIDFile(_testDir));
+            var survivors = new EraseMarker();
+
+            Assert.IsFalse(CachedAdIds.DeleteNamed(_testDir, new[] { "gaid" }, survivors));
+
+            CollectionAssert.AreEqual(new[] { "gaid" }, survivors.AdIdFiles.ToArray());
+        }
+
         [Test]
         public void SetConsent_None_DeletesTheCachedIds_AndKeepsTheRest()
         {

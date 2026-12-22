@@ -93,14 +93,17 @@ namespace Immutable.Audience.Samples.SampleApp
             return "anonymous ID regenerated, queue cleared";
         });
 
+        private volatile bool _eraseFailed;
+
         private void OnEraseAndStop() => RunAndLog("eraseAndStop()", () =>
         {
+            _eraseFailed = false;
             ImmutableAudience.EraseAndStop();
             ResetIdentityMirror();
             OnSdkStateChanged();
-            return ImmutableAudience.QueueSize == 0
-                ? "consent set to none, IDs deleted, queue cleared"
-                : "consent set to none, but some queued events could not be deleted";
+            return _eraseFailed
+                ? "consent set to none, but some files could not be deleted (see onError)"
+                : "consent set to none, IDs deleted, queue cleared";
         });
 
         private async Task OnFlushAsync()
@@ -274,6 +277,8 @@ namespace Immutable.Audience.Samples.SampleApp
         // Mirrors to Debug.LogError so failures land in Player.log, not just the in-app pane.
         private void OnSdkError(AudienceError err)
         {
+            // OnError runs on the calling thread inside EraseAndStop, so OnEraseAndStop can read this right after.
+            if (err.Code == AudienceErrorCode.EraseFailed) _eraseFailed = true;
             var body = Json.Serialize(new Dictionary<string, object>
             {
                 ["code"] = err.Code.ToString(),

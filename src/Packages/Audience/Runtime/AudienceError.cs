@@ -98,7 +98,28 @@ namespace Immutable.Audience
         /// <see cref="AudienceConfig.Consent"/>, which may be higher than the
         /// player's choice.
         /// </remarks>
-        ConsentPersistFailed
+        ConsentPersistFailed,
+
+        /// <summary>
+        /// A local file could not be deleted while erasing the player's data.
+        /// </summary>
+        /// <remarks>
+        /// Raised by <see cref="ImmutableAudience.EraseAndStop"/> when the identity
+        /// file, a queued event file or a cached advertising ID file survives (for
+        /// example a locked file). The SDK remembers those files: it never sends a
+        /// queued event file or reuses the identity file, and it tries to delete
+        /// them again at every <see cref="ImmutableAudience.Init"/> and before
+        /// <see cref="ImmutableAudience.SetConsent"/> raises consent above
+        /// <see cref="ConsentLevel.None"/>. It is raised again, once per attempt,
+        /// when such a retry still cannot delete them, and at
+        /// <see cref="ImmutableAudience.Init"/> when a saved
+        /// <see cref="ConsentLevel.None"/> finds an identity file it cannot delete.
+        /// <see cref="ImmutableAudience.SetConsent"/> with
+        /// <see cref="ConsentLevel.None"/> raises it, and remembers the file the same
+        /// way, when the identity file cannot be deleted.
+        /// A file that stays locked for good stays on disk but is never read or sent.
+        /// </remarks>
+        EraseFailed
     }
 
     /// <summary>

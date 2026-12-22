@@ -31,7 +31,7 @@ namespace Immutable.Audience
                 try
                 {
                     var filePath = AudiencePaths.IdentityFile(persistentDataPath);
-                    if (!File.Exists(filePath)) return null;
+                    if (ErasePending(persistentDataPath) || !File.Exists(filePath)) return null;
 
                     var content = File.ReadAllText(filePath).Trim();
                     ParseFile(content, out var anonId, out _);
@@ -99,7 +99,7 @@ namespace Immutable.Audience
                     try
                     {
                         var fp = AudiencePaths.IdentityFile(persistentDataPath);
-                        if (File.Exists(fp))
+                        if (!ErasePending(persistentDataPath) && File.Exists(fp))
                         {
                             ParseFile(File.ReadAllText(fp).Trim(), out _, out deviceId);
                         }
@@ -113,7 +113,7 @@ namespace Immutable.Audience
                 {
                     // Nothing to preserve: delete so the next GetOrCreate regenerates both fresh.
                     try { File.Delete(AudiencePaths.IdentityFile(persistentDataPath)); }
-                    catch (Exception ex) when (ex is FileNotFoundException || ex is DirectoryNotFoundException) { }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { }
                     return;
                 }
 
@@ -131,14 +131,16 @@ namespace Immutable.Audience
             }
         }
 
-        // Full wipe: clears both IDs and deletes the file. Called on SetConsent(None) and EraseAndStop.
-        internal static void Reset(string persistentDataPath)
+        // Full wipe: clears both IDs and deletes the file. Called on SetConsent(None), EraseAndStop and
+        // Init at a saved None. False when a file could not be deleted (the cached ids are cleared anyway).
+        internal static bool Reset(string persistentDataPath)
         {
             lock (_sync)
             {
                 _cachedAnonId = null;
                 _cachedDeviceId = null;
 
+                var deleted = true;
                 var filePath = AudiencePaths.IdentityFile(persistentDataPath);
                 // The .tmp holds the same ids when a write did not finish.
                 foreach (var path in new[] { filePath, filePath + ".tmp" })
@@ -148,9 +150,18 @@ namespace Immutable.Audience
                     catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
                     {
                         Log.Warn(AudienceLogs.IdentityResetFailed(ex));
+                        deleted = false;
                     }
                 }
+                return deleted;
             }
+        }
+
+        // True while an erase left the identity file behind: it holds erased ids and is never read.
+        private static bool ErasePending(string persistentDataPath)
+        {
+            var marker = EraseMarker.Load(persistentDataPath);
+            return marker != null && (marker.Identity || marker.Unknown);
         }
 
         // Slow path: read from disk or generate fresh IDs. Must be called under _sync.
@@ -159,10 +170,11 @@ namespace Immutable.Audience
             var filePath = AudiencePaths.IdentityFile(persistentDataPath);
             string anonId;
             string deviceId;
+            var erasePending = ErasePending(persistentDataPath);
 
             try
             {
-                if (File.Exists(filePath))
+                if (!erasePending && File.Exists(filePath))
                 {
                     var content = File.ReadAllText(filePath).Trim();
                     ParseFile(content, out var existingAnonId, out var existingDeviceId);
@@ -204,6 +216,8 @@ namespace Immutable.Audience
             {
                 Directory.CreateDirectory(AudiencePaths.AudienceDir(persistentDataPath));
                 WriteFile(filePath, anonId, deviceId);
+                // The new ids are on disk over the erased ones. When the write fails they stay in memory only.
+                if (erasePending) EraseMarker.ClearIdentity(persistentDataPath);
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
