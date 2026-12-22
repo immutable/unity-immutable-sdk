@@ -120,6 +120,20 @@ namespace Immutable.Audience.Tests
         }
 
         [Test]
+        public void GetOrCreate_WhenTheListOfErasedFilesCouldNotBeSaved_StillDoesNotAdoptTheFile()
+        {
+            var anonymousId = Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous);
+            var deviceId = Identity.GetOrCreateDeviceId(_testDir, ConsentLevel.Anonymous);
+            Identity.ClearCache();
+            // A folder where the marker's temporary file goes: nothing can be saved, on any platform.
+            Directory.CreateDirectory(AudiencePaths.ErasePendingFile(_testDir) + ".tmp");
+            Assert.IsFalse(EraseMarker.Add(_testDir, new EraseMarker { Identity = true }), "precondition: the list is not on disk");
+
+            Assert.AreNotEqual(anonymousId, Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous));
+            Assert.AreNotEqual(deviceId, Identity.GetOrCreateDeviceId(_testDir, ConsentLevel.Anonymous));
+        }
+
+        [Test]
         public void GetOrCreate_WithAnUnreadableMarker_DoesNotAdoptTheFile()
         {
             var erased = LeaveErasedFileBehind();

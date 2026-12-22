@@ -45,8 +45,8 @@ namespace Immutable.Audience
         // backend's accepted eventTimestamp window (more than StaleEventDays
         // in the past, or more than MaxClockSkewFutureHours in the future --
         // e.g. from a device with a badly-skewed system clock) are deleted
-        // and excluded: the backend would reject them anyway. Files an earlier erase could not
-        // delete (see EraseMarker) are never returned.
+        // and excluded: the backend would reject them anyway. Files a delete could not remove
+        // (see EraseMarker) are never returned.
         internal IReadOnlyList<string> ReadBatch(int maxSize)
         {
             if (maxSize <= 0)
@@ -76,7 +76,7 @@ namespace Immutable.Audience
                 if (result.Count >= maxSize)
                     break;
 
-                if (erased != null && erased.QueueFiles.Contains(Path.GetFileName(path)))
+                if (erased != null && erased.HidesQueueFile(Path.GetFileName(path)))
                     continue;
 
                 // Window check: parse ticks from filename prefix
@@ -98,20 +98,37 @@ namespace Immutable.Audience
             return result;
         }
 
-        // Deletes the given event files.
+        // Deletes event files after they were sent or dropped. One that cannot be deleted goes in the marker
+        // as sent, or ReadBatch returns it again: a flush never finishes and its events are sent twice.
         internal void Delete(IEnumerable<string> paths)
         {
+            List<string>? stuck = null;
             foreach (var path in paths)
-                TryDelete(path);
+            {
+                if (!TryDelete(path))
+                    (stuck ??= new List<string>()).Add(Path.GetFileName(path));
+            }
+
+            if (stuck == null) return;
+            Log.Warn(AudienceLogs.QueueFinishedDeleteFailed(stuck.Count));
+            var left = new EraseMarker();
+            left.SentFiles.UnionWith(stuck);
+            EraseMarker.Add(_persistentDataPath, left);
         }
 
-        // Total number of event files currently on disk. Reads the filesystem
+        // Number of event files on disk that can still be sent. Reads the filesystem
         // each call so concurrent Write / Delete from any thread is reflected
-        // without a separately maintained counter that could drift.
+        // without a separately maintained counter that could drift. Files an earlier erase
+        // or a failed delete left behind are not counted: they are never sent.
         internal int Count()
         {
-            try { return Directory.GetFiles(_queueDir, "*.json").Length; }
+            string[] paths;
+            try { paths = Directory.GetFiles(_queueDir, "*.json"); }
             catch (DirectoryNotFoundException) { return 0; }
+
+            var erased = EraseMarker.Load(_persistentDataPath);
+            if (erased == null) return paths.Length;
+            return paths.Count(p => !erased.HidesQueueFile(Path.GetFileName(p)));
         }
 
         // True when the file is gone afterwards (a missing file counts).
@@ -158,16 +175,29 @@ namespace Immutable.Audience
         // accepts bare file names, so none can point outside the queue folder.
         internal bool DeleteNamed(IEnumerable<string> names, EraseMarker survivors)
         {
+            var failed = DeleteNamed(names, survivors.QueueFiles);
+            if (failed > 0) Log.Warn(AudienceLogs.QueueDeleteFailed(failed));
+            return failed == 0;
+        }
+
+        // Deletes delivered files an earlier delete could not remove. Failures are only logged: no erase was asked for.
+        internal bool DeleteSent(IEnumerable<string> names, EraseMarker survivors)
+        {
+            var failed = DeleteNamed(names, survivors.SentFiles);
+            if (failed > 0) Log.Warn(AudienceLogs.QueueFinishedDeleteFailed(failed));
+            return failed == 0;
+        }
+
+        private int DeleteNamed(IEnumerable<string> names, HashSet<string> survivors)
+        {
             var failed = 0;
             foreach (var name in names)
             {
                 if (TryDelete(Path.Combine(_queueDir, name))) continue;
                 failed++;
-                survivors.QueueFiles.Add(name);
+                survivors.Add(name);
             }
-
-            if (failed > 0) Log.Warn(AudienceLogs.QueueDeleteFailed(failed));
-            return failed == 0;
+            return failed;
         }
 
     }

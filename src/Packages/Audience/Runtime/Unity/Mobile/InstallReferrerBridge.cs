@@ -84,7 +84,8 @@ namespace Immutable.Audience.Unity.Mobile
             try
             {
                 var path = AudiencePaths.InstallReferrerFile(persistentDataPath);
-                if (!File.Exists(path)) return null;
+                if (CachedAdIds.IsHiddenByErase(persistentDataPath, Path.GetFileName(path)) || !File.Exists(path))
+                    return null;
                 var content = File.ReadAllText(path);
                 return string.IsNullOrEmpty(content) ? null : content;
             }

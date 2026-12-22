@@ -140,6 +140,10 @@ namespace Immutable.Audience
         internal static string ConsentSyncFileDropped(string path, string reason) =>
             $"Consent sync: dropped {path} ({reason}).";
 
+        internal static string ConsentSyncFileNotDeleted(string name) =>
+            $"Consent sync: {name} was handled but could not be deleted. " +
+            "It is not sent again, and is deleted again at the next Init.";
+
         internal static string ConsentSyncPumpFailed(Exception ex) =>
             $"Consent sync stopped unexpectedly. {ex.GetType().Name}: {ex.Message}. " +
             "Unsent calls stay on disk and are retried at the next launch.";
@@ -262,6 +266,10 @@ namespace Immutable.Audience
 
         internal static string QueueDeleteFailed(int count) =>
             $"Queue purge: {count} queued event file(s) could not be deleted.";
+
+        internal static string QueueFinishedDeleteFailed(int count) =>
+            $"{count} queued event file(s) could not be deleted after they were handled. " +
+            "They are not sent again, and are deleted again at the next Init.";
 
         // Erase marker
 

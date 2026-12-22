@@ -86,7 +86,8 @@ namespace Immutable.Audience.Unity.Mobile
             try
             {
                 var path = AudiencePaths.GAIDFile(persistentDataPath);
-                if (!File.Exists(path)) return null;
+                if (CachedAdIds.IsHiddenByErase(persistentDataPath, Path.GetFileName(path)) || !File.Exists(path))
+                    return null;
 
                 var lines = File.ReadAllText(path).Split('\n');
                 var gaid = lines.Length > 0 ? lines[0] : string.Empty;

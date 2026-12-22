@@ -73,6 +73,42 @@ namespace Immutable.Audience.Tests
         }
 
         // -----------------------------------------------------------------
+        // Files an erase could not delete
+        // -----------------------------------------------------------------
+
+        [Test]
+        public void GetCachedInstallReferrer_WhenAnEraseLeftTheFileBehind_ReturnsNull()
+        {
+            InstallReferrerBridge.WriteCacheEntry(_testDir, "utm_source=erased");
+            var marker = new EraseMarker();
+            marker.AdIdFiles.Add("install_referrer");
+            EraseMarker.Save(_testDir, marker);
+
+            Assert.IsNull(InstallReferrerBridge.GetCachedInstallReferrer(_testDir),
+                "the file holds a value the player asked to have deleted");
+        }
+
+        [Test]
+        public void GetCachedInstallReferrer_WhileTheEraseListCannotBeTrusted_ReturnsNull()
+        {
+            InstallReferrerBridge.WriteCacheEntry(_testDir, "utm_source=erased");
+            EraseMarker.Save(_testDir, new EraseMarker { Unknown = true });
+
+            Assert.IsNull(InstallReferrerBridge.GetCachedInstallReferrer(_testDir));
+        }
+
+        [Test]
+        public void GetCachedInstallReferrer_WhenTheEraseListNamesOtherFiles_StillReadsTheFile()
+        {
+            InstallReferrerBridge.WriteCacheEntry(_testDir, "utm_source=kept");
+            var marker = new EraseMarker();
+            marker.AdIdFiles.Add("gaid");
+            EraseMarker.Save(_testDir, marker);
+
+            Assert.AreEqual("utm_source=kept", InstallReferrerBridge.GetCachedInstallReferrer(_testDir));
+        }
+
+        // -----------------------------------------------------------------
         // EnsureFetchStarted
         // -----------------------------------------------------------------
 

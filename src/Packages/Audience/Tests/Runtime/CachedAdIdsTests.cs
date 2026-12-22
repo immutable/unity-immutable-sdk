@@ -113,6 +113,69 @@ namespace Immutable.Audience.Tests
             Assert.IsFalse(CachedAdIds.DeleteForLevel(_testDir, level));
         }
 
+        // Which cached files an erase hides
+
+        [Test]
+        public void IsHiddenByErase_WithoutAMarker_IsFalse()
+        {
+            Assert.IsFalse(CachedAdIds.IsHiddenByErase(_testDir, "gaid"));
+            Assert.IsFalse(CachedAdIds.IsHiddenByErase(_testDir, "install_referrer"));
+        }
+
+        [Test]
+        public void IsHiddenByErase_ForAListedFile_IsTrue_AndOnlyForThatFile()
+        {
+            var marker = new EraseMarker();
+            marker.AdIdFiles.Add("gaid");
+            EraseMarker.Save(_testDir, marker);
+
+            Assert.IsTrue(CachedAdIds.IsHiddenByErase(_testDir, "gaid"));
+            Assert.IsFalse(CachedAdIds.IsHiddenByErase(_testDir, "install_referrer"));
+            Assert.IsFalse(CachedAdIds.IsHiddenByErase(_testDir, "gaid.tmp"), "listed by name, not by prefix");
+        }
+
+        [Test]
+        public void IsHiddenByErase_WhileTheMarkerIsUnknown_IsTrueForEveryFile()
+        {
+            EraseMarker.Save(_testDir, new EraseMarker { Unknown = true });
+
+            Assert.IsTrue(CachedAdIds.IsHiddenByErase(_testDir, "gaid"));
+            Assert.IsTrue(CachedAdIds.IsHiddenByErase(_testDir, "install_referrer"));
+        }
+
+        [Test]
+        public void IsHiddenByErase_WithACorruptMarker_IsTrue()
+        {
+            Directory.CreateDirectory(AudiencePaths.AudienceDir(_testDir));
+            File.WriteAllText(AudiencePaths.ErasePendingFile(_testDir), "garbage");
+
+            Assert.IsTrue(CachedAdIds.IsHiddenByErase(_testDir, "gaid"));
+        }
+
+        [Test]
+        public void IsHiddenByErase_IgnoresEntriesForOtherKindsOfFile()
+        {
+            var marker = new EraseMarker { Identity = true };
+            marker.QueueFiles.Add("1_a.json");
+            EraseMarker.Save(_testDir, marker);
+
+            Assert.IsFalse(CachedAdIds.IsHiddenByErase(_testDir, "gaid"));
+        }
+
+        [Test]
+        public void IsHiddenByErase_WhenTheListCouldNotBeSaved_IsStillTrue()
+        {
+            // A folder where the marker's temporary file goes: nothing can be saved, on any platform.
+            Directory.CreateDirectory(AudiencePaths.ErasePendingFile(_testDir) + ".tmp");
+            var marker = new EraseMarker();
+            marker.AdIdFiles.Add("install_referrer");
+
+            Assert.IsFalse(EraseMarker.Save(_testDir, marker), "precondition: the list is not on disk");
+
+            Assert.IsTrue(CachedAdIds.IsHiddenByErase(_testDir, "install_referrer"));
+            Assert.IsFalse(CachedAdIds.IsHiddenByErase(_testDir, "gaid"));
+        }
+
         [Test]
         public void DeleteForLevel_IgnoresTheAttStatusBelowNone()
         {

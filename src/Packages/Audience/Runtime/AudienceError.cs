@@ -107,17 +107,25 @@ namespace Immutable.Audience
         /// Raised by <see cref="ImmutableAudience.EraseAndStop"/> when the identity
         /// file, a queued event file or a cached advertising ID file survives (for
         /// example a locked file). The SDK remembers those files: it never sends a
-        /// queued event file or reuses the identity file, and it tries to delete
+        /// queued event file, reuses the identity file or reads a cached advertising
+        /// ID or install referrer file on that list, and it tries to delete
         /// them again at every <see cref="ImmutableAudience.Init"/> and before
         /// <see cref="ImmutableAudience.SetConsent"/> raises consent above
         /// <see cref="ConsentLevel.None"/>. It is raised again, once per attempt,
         /// when such a retry still cannot delete them, and at
         /// <see cref="ImmutableAudience.Init"/> when a saved
         /// <see cref="ConsentLevel.None"/> finds an identity file it cannot delete.
-        /// <see cref="ImmutableAudience.SetConsent"/> with
-        /// <see cref="ConsentLevel.None"/> raises it, and remembers the file the same
-        /// way, when the identity file cannot be deleted.
+        /// <see cref="ImmutableAudience.SetConsent"/> raises it, and remembers the
+        /// file the same way, when dropping consent cannot delete the identity file
+        /// (<see cref="ConsentLevel.None"/>) or a cached advertising ID or install
+        /// referrer file (below <see cref="ConsentLevel.Full"/>). So does
+        /// <see cref="ImmutableAudience.Init"/> when a saved level below Full finds
+        /// such a file it cannot delete.
         /// A file that stays locked for good stays on disk but is never read or sent.
+        /// If the list cannot be saved it is kept in memory for the rest of the run,
+        /// and the message says a later launch cannot try again.
+        /// A queued event file or a consent call that was sent but could not be deleted
+        /// afterwards is remembered too, but it is no erase: it never raises this.
         /// </remarks>
         EraseFailed
     }

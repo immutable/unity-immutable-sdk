@@ -1553,10 +1553,16 @@ namespace Immutable.Audience.Tests
 
         // Files an erase could not delete: the erase marker
 
-        // Accepts every batch and keeps the text of what was posted.
+        // Answers every batch with one status (accepted unless told otherwise) and keeps the text of what was posted.
         private class PostedBodiesHandler : HttpMessageHandler
         {
             private readonly List<string> _bodies = new List<string>();
+            private readonly HttpStatusCode _status;
+
+            internal PostedBodiesHandler(HttpStatusCode status = HttpStatusCode.OK)
+            {
+                _status = status;
+            }
 
             internal string Posted()
             {
@@ -1573,7 +1579,7 @@ namespace Immutable.Audience.Tests
                         : Encoding.UTF8.GetString(bytes);
                     lock (_bodies) _bodies.Add(text);
                 }
-                return new HttpResponseMessage(HttpStatusCode.OK)
+                return new HttpResponseMessage(_status)
                 {
                     Content = new StringContent("{}", Encoding.UTF8, "application/json"),
                 };
@@ -1592,6 +1598,12 @@ namespace Immutable.Audience.Tests
         private static int EraseFailures(List<AudienceError> errors)
         {
             lock (errors) return errors.Count(e => e.Code == AudienceErrorCode.EraseFailed);
+        }
+
+        // A copy: another thread (the consent sync) can add to the list while a test reads it.
+        private static List<AudienceError> EraseFailedErrors(List<AudienceError> errors)
+        {
+            lock (errors) return errors.Where(e => e.Code == AudienceErrorCode.EraseFailed).ToList();
         }
 
         private string[] QueuedFiles() => Directory.GetFiles(AudiencePaths.QueueDir(_testDir), "*.json");
@@ -2079,6 +2091,629 @@ namespace Immutable.Audience.Tests
             Assert.AreEqual(1, EraseFailures(errors), "the record could not be cleared");
             Assert.AreEqual("", handler.Posted(), "no file can be told apart from a survivor, so none is sent");
             StringAssert.DoesNotContain("old_event", string.Join("", QueuedFiles().Select(File.ReadAllText)));
+        }
+
+        // A file the SDK could not delete after sending it
+
+        // FlushAsync can spin without ever awaiting, so it runs on its own thread. A regression then
+        // fails here, after the cancel, instead of hanging the run.
+        private static void FlushAsyncMustFinish()
+        {
+            using (var cts = new CancellationTokenSource())
+            {
+                var flush = Task.Run(() => ImmutableAudience.FlushAsync(cts.Token));
+                if (flush.Wait(TimeSpan.FromSeconds(5))) return;
+
+                cts.Cancel();
+                try { flush.Wait(TimeSpan.FromSeconds(5)); }
+                catch (AggregateException) { }
+                Assert.Fail("FlushAsync did not finish: it kept going over the same file");
+            }
+        }
+
+        private static int Occurrences(string text, string value)
+        {
+            var count = 0;
+            for (var at = text.IndexOf(value, StringComparison.Ordinal); at >= 0;
+                 at = text.IndexOf(value, at + value.Length, StringComparison.Ordinal))
+                count++;
+            return count;
+        }
+
+        [TestCase(HttpStatusCode.OK)]
+        [TestCase(HttpStatusCode.BadRequest)]
+        public void FlushAsync_WhenAHandledFileCannotBeDeleted_Finishes_AndNeverSendsItAgain(HttpStatusCode status)
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var handler = new PostedBodiesHandler(status);
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            config.HttpHandler = handler;
+            ImmutableAudience.Init(config);
+            ImmutableAudience.Track("handled_but_stuck");
+            ImmutableAudience.FlushQueueToDiskForTesting();
+            var stuck = QueuedFiles().Single(f => File.ReadAllText(f).Contains("handled_but_stuck"));
+            TestDefaults.BlockDelete(stuck);
+            try
+            {
+                FlushAsyncMustFinish();
+
+                Assert.AreEqual(1, Occurrences(handler.Posted(), "handled_but_stuck"), "sent once, not on every pass");
+                Assert.IsTrue(File.Exists(stuck), "precondition: the file really could not be deleted");
+                CollectionAssert.Contains(File.ReadAllLines(MarkerPath), "sent:" + Path.GetFileName(stuck),
+                    "listed, so it is deleted again later and never sent");
+                Assert.AreEqual(0, ImmutableAudience.QueueSize, "it is not waiting to be sent");
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(stuck);
+            }
+        }
+
+        [Test]
+        public void FlushAsync_WhenAFileCanBeNeitherReadNorDeleted_Finishes_AndListsIt()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var handler = new PostedBodiesHandler();
+            var config = MakeConfig(ConsentLevel.None);
+            config.HttpHandler = handler;
+            ImmutableAudience.Init(config);
+            new DiskStore(_testDir).Write("{\"type\":\"track\",\"eventName\":\"locked_event\"}");
+            var locked = QueuedFiles().Single();
+            TestDefaults.BlockDelete(locked, alsoBlockRead: true);
+            try
+            {
+                FlushAsyncMustFinish();
+
+                Assert.AreEqual("", handler.Posted(), "nothing could be read, so nothing is sent");
+                CollectionAssert.Contains(File.ReadAllLines(MarkerPath), "sent:" + Path.GetFileName(locked));
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(locked);
+            }
+        }
+
+        [Test]
+        public void Init_WithADeliveredFileThatStaysLocked_RaisesNoEraseFailed_ThenDeletesItOnceFree()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var handler = new PostedBodiesHandler();
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            config.HttpHandler = handler;
+            ImmutableAudience.Init(config);
+            ImmutableAudience.Track("handled_but_stuck");
+            ImmutableAudience.FlushQueueToDiskForTesting();
+            var stuck = QueuedFiles().Single(f => File.ReadAllText(f).Contains("handled_but_stuck"));
+            TestDefaults.BlockDelete(stuck);
+            try
+            {
+                FlushAsyncMustFinish();
+                ImmutableAudience.Shutdown();
+                var postedBefore = Occurrences(handler.Posted(), "handled_but_stuck");
+
+                var stillLocked = MakeConfig(ConsentLevel.Anonymous);
+                stillLocked.HttpHandler = handler;
+                var errors = CollectErrors(stillLocked);
+                ImmutableAudience.Init(stillLocked);
+
+                Assert.AreEqual(0, EraseFailures(errors), "the file was delivered: no erase was asked for");
+                Assert.IsTrue(File.Exists(stuck), "precondition: it is still locked");
+                CollectionAssert.Contains(File.ReadAllLines(MarkerPath), "sent:" + Path.GetFileName(stuck), "still listed");
+                Assert.AreEqual(0, new DiskStore(_testDir).Count(), "it is not waiting to be sent");
+                CollectionAssert.DoesNotContain(new DiskStore(_testDir).ReadBatch(100), stuck);
+                ImmutableAudience.Shutdown();
+                Assert.AreEqual(postedBefore, Occurrences(handler.Posted(), "handled_but_stuck"), "never sent a second time");
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(stuck);
+            }
+
+            var errorsOnceFree = new List<AudienceError>();
+            var free = MakeConfig(ConsentLevel.Anonymous);
+            free.OnError = err => { lock (errorsOnceFree) errorsOnceFree.Add(err); };
+            ImmutableAudience.Init(free);
+
+            Assert.IsFalse(File.Exists(stuck), "deleted at the next launch, once nothing holds it");
+            Assert.IsFalse(File.Exists(MarkerPath));
+            Assert.AreEqual(0, EraseFailures(errorsOnceFree));
+        }
+
+        [Test]
+        public void Init_WhenAnEraseFileAndADeliveredFileStayLocked_KeepsBothListed_AndReportsOnlyTheErase()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.None));
+            ImmutableAudience.Shutdown();
+            var queueDir = AudiencePaths.QueueDir(_testDir);
+            var erased = Path.Combine(queueDir, DateTime.UtcNow.Ticks + "_erased.json");
+            var delivered = Path.Combine(queueDir, (DateTime.UtcNow.Ticks + 1) + "_delivered.json");
+            File.WriteAllText(erased, "{}");
+            File.WriteAllText(delivered, "{}");
+            var marker = new EraseMarker();
+            marker.QueueFiles.Add(Path.GetFileName(erased));
+            marker.SentFiles.Add(Path.GetFileName(delivered));
+            EraseMarker.Save(_testDir, marker);
+            TestDefaults.BlockDelete(erased);
+            TestDefaults.BlockDelete(delivered);
+            try
+            {
+                var config = MakeConfig(ConsentLevel.None);
+                var errors = CollectErrors(config);
+                ImmutableAudience.Init(config);
+
+                var raised = EraseFailedErrors(errors).Single();
+                StringAssert.Contains("queued event files", raised.Message);
+                var lines = File.ReadAllLines(MarkerPath);
+                CollectionAssert.Contains(lines, "queue:" + Path.GetFileName(erased), "the erase entry stays");
+                CollectionAssert.Contains(lines, "sent:" + Path.GetFileName(delivered), "and so does the delivered one");
+                ImmutableAudience.Shutdown();
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(erased);
+                TestDefaults.AllowDelete(delivered);
+            }
+
+            var errorsOnceFree = new List<AudienceError>();
+            var free = MakeConfig(ConsentLevel.None);
+            free.OnError = err => { lock (errorsOnceFree) errorsOnceFree.Add(err); };
+            ImmutableAudience.Init(free);
+
+            Assert.IsFalse(File.Exists(erased));
+            Assert.IsFalse(File.Exists(delivered));
+            Assert.IsFalse(File.Exists(MarkerPath));
+            Assert.AreEqual(0, EraseFailures(errorsOnceFree));
+        }
+
+        // Cached advertising id files a plain consent drop could not delete
+
+        // A folder where the file should be: File.Delete refuses it on every platform.
+        private void StickTheGaidFile() => Directory.CreateDirectory(AudiencePaths.GAIDFile(_testDir));
+
+        [TestCase(ConsentLevel.Anonymous)]
+        [TestCase(ConsentLevel.None)]
+        public void SetConsent_BelowFull_WithAStuckGaidFile_RaisesEraseFailedOnce_AndHidesTheFile(ConsentLevel level)
+        {
+            var config = MakeConfig(ConsentLevel.Full);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+            StickTheGaidFile();
+
+            ImmutableAudience.SetConsent(level);
+
+            Assert.AreEqual(1, EraseFailures(errors));
+            Assert.AreEqual($"SetConsent({level}) could not delete cached advertising ID files.",
+                EraseFailedErrors(errors).Single().Message);
+            CollectionAssert.Contains(File.ReadAllLines(MarkerPath), "adid:gaid");
+            Assert.IsTrue(CachedAdIds.IsHiddenByErase(_testDir, "gaid"), "the readers skip it");
+            Assert.IsFalse(CachedAdIds.IsHiddenByErase(_testDir, "install_referrer"));
+        }
+
+        [Test]
+        public void SetConsent_None_WithAStuckIdentityAndGaidFile_RaisesEraseFailedOnce_NamingBoth()
+        {
+            var config = MakeConfig(ConsentLevel.Full);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+            StickTheIdentityFile();
+            StickTheGaidFile();
+
+            ImmutableAudience.SetConsent(ConsentLevel.None);
+
+            Assert.AreEqual(1, EraseFailures(errors), "one report for the one consent change");
+            var message = EraseFailedErrors(errors).Single().Message;
+            StringAssert.StartsWith("SetConsent(None) could not delete the identity file", message);
+            StringAssert.Contains("cached advertising ID files", message);
+            var lines = File.ReadAllLines(MarkerPath);
+            CollectionAssert.Contains(lines, "identity");
+            CollectionAssert.Contains(lines, "adid:gaid");
+        }
+
+        [Test]
+        public void SetConsent_BelowFull_WhenTheListCannotBeSaved_SaysSo_AndStillHidesTheFile()
+        {
+            var config = MakeConfig(ConsentLevel.Full);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+            StickTheGaidFile();
+            // A folder where the marker's temporary file goes: nothing can be saved, on any platform.
+            Directory.CreateDirectory(MarkerPath + ".tmp");
+
+            ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+
+            StringAssert.Contains("could not be saved", EraseFailedErrors(errors).Single().Message);
+            Assert.IsFalse(File.Exists(MarkerPath));
+            Assert.IsTrue(CachedAdIds.IsHiddenByErase(_testDir, "gaid"));
+        }
+
+        [Test]
+        public void SetConsent_BelowFull_WhenTheGaidFileIsDeleted_RaisesNothing_AndWritesNoMarker()
+        {
+            var config = MakeConfig(ConsentLevel.Full);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+            File.WriteAllText(AudiencePaths.GAIDFile(_testDir), "gaid\n0");
+
+            ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+
+            Assert.AreEqual(0, EraseFailures(errors));
+            Assert.IsFalse(File.Exists(AudiencePaths.GAIDFile(_testDir)));
+            Assert.IsFalse(File.Exists(MarkerPath));
+        }
+
+        [Test]
+        public void Init_BelowFull_WithAStuckGaidFile_RaisesEraseFailedOnce_ThenDeletesItOnceFree()
+        {
+            ConsentStore.Save(_testDir, ConsentLevel.Anonymous);
+            StickTheGaidFile();
+            var config = MakeConfig(ConsentLevel.Full);
+            var errors = CollectErrors(config);
+
+            ImmutableAudience.Init(config);
+
+            Assert.AreEqual(1, EraseFailures(errors));
+            Assert.AreEqual("Init could not delete cached advertising ID files.",
+                EraseFailedErrors(errors).Single().Message);
+            CollectionAssert.Contains(File.ReadAllLines(MarkerPath), "adid:gaid");
+            Assert.IsTrue(CachedAdIds.IsHiddenByErase(_testDir, "gaid"));
+            ImmutableAudience.Shutdown();
+
+            Directory.Delete(AudiencePaths.GAIDFile(_testDir));
+            File.WriteAllText(AudiencePaths.GAIDFile(_testDir), "gaid\n0");
+            var free = MakeConfig(ConsentLevel.Full);
+            var errorsOnceFree = CollectErrors(free);
+            ImmutableAudience.Init(free);
+
+            Assert.IsFalse(File.Exists(AudiencePaths.GAIDFile(_testDir)), "deleted at the next launch");
+            Assert.IsFalse(File.Exists(MarkerPath));
+            Assert.AreEqual(0, EraseFailures(errorsOnceFree));
+        }
+
+        [Test]
+        public void Init_BelowFull_WithAStuckGaidFileAlreadyListed_ReportsItOnce_NotTwice()
+        {
+            ConsentStore.Save(_testDir, ConsentLevel.Anonymous);
+            StickTheGaidFile();
+            var marker = new EraseMarker();
+            marker.AdIdFiles.Add("gaid");
+            EraseMarker.Save(_testDir, marker);
+            var config = MakeConfig(ConsentLevel.Full);
+            var errors = CollectErrors(config);
+
+            ImmutableAudience.Init(config);
+
+            Assert.AreEqual(1, EraseFailures(errors), "the retry reported it, the cleanup after it must not");
+        }
+
+        // The erase's consent change
+
+        [Test]
+        public void SetConsentCore_WhenErasing_HandsBackWhatItCouldNotDelete_AndRaisesNothingItself()
+        {
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+            StickTheIdentityFile();
+            StickTheGaidFile();
+            var survivors = new EraseMarker();
+
+            ImmutableAudience.SetConsentCore(ConsentLevel.None, survivors);
+
+            Assert.IsTrue(survivors.Identity);
+            CollectionAssert.AreEqual(new[] { "gaid" }, survivors.AdIdFiles.ToArray());
+            Assert.AreEqual(0, EraseFailures(errors), "the erase reports for itself");
+            Assert.IsFalse(File.Exists(MarkerPath), "and saves for itself");
+        }
+
+        [Test]
+        public void EraseAndStop_WhenConsentIsRaisedAgainMeanwhile_StillRecordsTheFilesTheWipeCouldNotDelete()
+        {
+            // A consent file that cannot be saved raises OnError from inside the erase. Raising consent from
+            // that callback stands in for another thread doing it, which the erase cannot be made to wait for.
+            Directory.CreateDirectory(AudiencePaths.ConsentFile(_testDir));
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            var raisedAgain = false;
+            config.OnError = err =>
+            {
+                if (err.Code != AudienceErrorCode.ConsentPersistFailed || raisedAgain) return;
+                raisedAgain = true;
+                ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+            };
+            ImmutableAudience.Init(config);
+            StickTheIdentityFile();
+            StickTheGaidFile();
+
+            ImmutableAudience.EraseAndStop();
+
+            Assert.IsTrue(raisedAgain, "precondition: consent was raised during the erase");
+            Assert.AreEqual(ConsentLevel.Anonymous, ImmutableAudience.CurrentConsent, "so the erase took its early exit");
+            var lines = File.ReadAllLines(MarkerPath);
+            CollectionAssert.Contains(lines, "identity", "the identity file the wipe could not delete");
+            CollectionAssert.Contains(lines, "adid:gaid");
+        }
+
+        // Cancelling a flush
+
+        [Test]
+        public void FlushAsync_CancelledAfterABatchThatCouldNotBeRead_StopsWithACancellation()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var handler = new PostedBodiesHandler();
+            var config = MakeConfig(ConsentLevel.None);
+            config.HttpHandler = handler;
+            ImmutableAudience.Init(config);
+            new DiskStore(_testDir).Write("{\"type\":\"track\",\"eventName\":\"locked_event\"}");
+            var locked = QueuedFiles().Single();
+            var previousWriter = Log.Writer;
+            using (var cts = new CancellationTokenSource())
+            {
+                // The warning about the file that could not be deleted is the last thing that batch does.
+                Log.Writer = line => { if (line.Contains("could not be deleted")) cts.Cancel(); };
+                TestDefaults.BlockDelete(locked, alsoBlockRead: true);
+                try
+                {
+                    var flush = Task.Run(() => ImmutableAudience.FlushAsync(cts.Token));
+
+                    var thrown = Assert.Throws<AggregateException>(
+                        () => Assert.IsTrue(flush.Wait(TimeSpan.FromSeconds(5)), "FlushAsync did not return promptly"));
+                    Assert.IsInstanceOf<OperationCanceledException>(thrown.InnerException);
+                    Assert.AreEqual("", handler.Posted(), "nothing could be read, so nothing is sent");
+                }
+                finally
+                {
+                    Log.Writer = previousWriter;
+                    TestDefaults.AllowDelete(locked);
+                }
+            }
+        }
+
+        [Test]
+        public void QueueSize_DoesNotCountFilesThatAreNeverSent()
+        {
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.None));
+            var store = new DiskStore(_testDir);
+            store.Write("{\"eventName\":\"a\"}");
+            Thread.Sleep(5);
+            store.Write("{\"eventName\":\"b\"}");
+            Thread.Sleep(5);
+            store.Write("{\"eventName\":\"c\"}");
+            var oldest = QueuedFiles().OrderBy(f => Path.GetFileName(f), StringComparer.Ordinal).First();
+            Assert.AreEqual(3, ImmutableAudience.QueueSize, "precondition");
+
+            var listed = new EraseMarker();
+            listed.QueueFiles.Add(Path.GetFileName(oldest));
+            EraseMarker.Save(_testDir, listed);
+            Assert.AreEqual(2, ImmutableAudience.QueueSize, "a listed file is never sent");
+
+            EraseMarker.Save(_testDir, new EraseMarker { Unknown = true });
+            Assert.AreEqual(0, ImmutableAudience.QueueSize, "while the list cannot be trusted nothing on disk is sent");
+        }
+
+        [Test]
+        public void EraseAndStop_WhenTheListCannotBeSaved_StillNeverUploadsTheStuckFile_ThisRun()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            // A folder where the marker's temporary file goes: nothing can be saved, on any platform.
+            Directory.CreateDirectory(MarkerPath + ".tmp");
+            var handler = new PostedBodiesHandler();
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            config.HttpHandler = handler;
+            var errors = CollectErrors(config);
+            var stuck = "";
+            try
+            {
+                stuck = EraseWhileAnEventFileIsStuck(config);
+
+                Assert.IsFalse(File.Exists(MarkerPath), "precondition: no list reached the disk");
+                var raised = EraseFailedErrors(errors).Single();
+                StringAssert.Contains("could not be saved", raised.Message);
+                Assert.AreEqual(0, ImmutableAudience.QueueSize, "the stuck file is not waiting to be sent");
+
+                TestDefaults.AllowNewFiles(stuck);
+                new DiskStore(_testDir).Write("{\"type\":\"track\",\"eventName\":\"after_erase\"}");
+                ImmutableAudience.SendBatchForTesting();
+
+                StringAssert.Contains("after_erase", handler.Posted(), "later events still go");
+                StringAssert.DoesNotContain("stuck_event", handler.Posted());
+                Assert.IsTrue(File.Exists(stuck), "the stuck file stays on disk, unread");
+            }
+            finally
+            {
+                if (stuck.Length > 0) TestDefaults.AllowDelete(stuck);
+            }
+
+            // The disk works again and the file is free: the retry deletes it and the in-memory list goes.
+            Directory.Delete(MarkerPath + ".tmp");
+            ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+
+            Assert.IsFalse(File.Exists(stuck), "deleted by the retry before consent was raised");
+            Assert.IsNull(EraseMarker.Load(_testDir), "nothing is left to hide");
+        }
+
+        // The erase's first step
+
+        [Test]
+        public void BeginErase_WritesTheUnknownMarker_AndHidesEveryQueuedFile()
+        {
+            var store = new DiskStore(_testDir);
+            store.Write("{\"eventName\":\"queued\"}");
+
+            Assert.IsTrue(ImmutableAudience.BeginErase(_testDir));
+
+            CollectionAssert.AreEqual(new[] { "unknown" }, File.ReadAllLines(MarkerPath).Where(l => l.Length > 0).ToArray());
+            Assert.IsEmpty(store.ReadBatch(10), "no file can be told apart from a survivor yet");
+            Assert.AreEqual(1, QueuedFiles().Length, "nothing is deleted by this step");
+        }
+
+        // Entries a sender thread lists while a retry runs are not the retry's to drop.
+
+        private static EraseMarker AddedByTheSender() =>
+            new EraseMarker
+            {
+                SentFiles = { "2_sent.json" },
+                SyncedFiles = { "3_synced.json" },
+                QueueFiles = { "4_queue.json" },
+                AdIdFiles = { "gaid" },
+            };
+
+        private static void ListWhileTheNextRetryRuns(string persistentDataPath)
+        {
+            var calls = 0;
+            ImmutableAudience.RetryDeletedForTesting = () =>
+            {
+                if (calls++ == 0) EraseMarker.Add(persistentDataPath, AddedByTheSender());
+            };
+        }
+
+        private static void AssertSenderEntriesKept(string[] lines)
+        {
+            CollectionAssert.Contains(lines, "sent:2_sent.json");
+            CollectionAssert.Contains(lines, "synced:3_synced.json");
+            CollectionAssert.Contains(lines, "queue:4_queue.json");
+            CollectionAssert.Contains(lines, "adid:gaid");
+        }
+
+        [Test]
+        public void Init_RetryKeepsTheEntriesAddedWhileItRan_AndDropsTheOnesItHandled()
+        {
+            new DiskStore(_testDir).Write("{\"type\":\"track\",\"eventName\":\"old_event\"}");
+            var old = QueuedFiles().Single();
+            EraseMarker.Save(_testDir, new EraseMarker { QueueFiles = { Path.GetFileName(old) } });
+            ListWhileTheNextRetryRuns(_testDir);
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            var errors = CollectErrors(config);
+
+            ImmutableAudience.Init(config);
+
+            Assert.IsFalse(File.Exists(old), "precondition: the retry deleted the file it was asked to");
+            var lines = File.ReadAllLines(MarkerPath);
+            AssertSenderEntriesKept(lines);
+            CollectionAssert.DoesNotContain(lines, "queue:" + Path.GetFileName(old), "that one is done");
+            Assert.AreEqual(0, EraseFailures(errors), "an entry added meanwhile is not a failure of this retry");
+        }
+
+        [Test]
+        public void SetConsent_RaisedFromNone_RetryKeepsTheEntriesAddedWhileItRan()
+        {
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.None));
+            new DiskStore(_testDir).Write("{\"type\":\"track\",\"eventName\":\"old_event\"}");
+            var old = QueuedFiles().Single();
+            EraseMarker.Save(_testDir, new EraseMarker { QueueFiles = { Path.GetFileName(old) } });
+            ListWhileTheNextRetryRuns(_testDir);
+
+            ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+
+            Assert.IsFalse(File.Exists(old), "precondition: the retry deleted the file it was asked to");
+            var lines = File.ReadAllLines(MarkerPath);
+            AssertSenderEntriesKept(lines);
+            CollectionAssert.DoesNotContain(lines, "queue:" + Path.GetFileName(old));
+        }
+
+        [Test]
+        public void Init_RetryOfAnUnknownList_KeepsTheEntriesAddedWhileItRan()
+        {
+            Assert.IsTrue(ImmutableAudience.BeginErase(_testDir));
+            ListWhileTheNextRetryRuns(_testDir);
+
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Anonymous));
+
+            var lines = File.ReadAllLines(MarkerPath);
+            AssertSenderEntriesKept(lines);
+            CollectionAssert.DoesNotContain(lines, "unknown", "the erase of everything finished");
+        }
+
+        [Test]
+        public void BeginErase_KeepsTheHandledConsentFilesListed()
+        {
+            EraseMarker.Save(_testDir, new EraseMarker { SyncedFiles = { "1_a.json" } });
+
+            Assert.IsTrue(ImmutableAudience.BeginErase(_testDir));
+
+            var lines = File.ReadAllLines(MarkerPath);
+            CollectionAssert.Contains(lines, "unknown");
+            CollectionAssert.Contains(lines, "synced:1_a.json", "the erase leaves the consent calls alone");
+        }
+
+        [Test]
+        public void EraseAndStop_WhenConsentIsRaisedAgainMeanwhile_KeepsTheHandledConsentFilesListed()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var name = "0000000000000000001_handled.json";
+            var stuck = Path.Combine(AudiencePaths.ConsentSyncDir(_testDir), name);
+            Directory.CreateDirectory(AudiencePaths.ConsentSyncDir(_testDir));
+            File.WriteAllText(stuck, "{}");
+            EraseMarker.Add(_testDir, new EraseMarker { SyncedFiles = { name } });
+            TestDefaults.BlockDelete(stuck);
+            try
+            {
+                // Same stand-in for another thread as the test above.
+                Directory.CreateDirectory(AudiencePaths.ConsentFile(_testDir));
+                var config = MakeConfig(ConsentLevel.Anonymous);
+                var raisedAgain = false;
+                config.OnError = err =>
+                {
+                    if (err.Code != AudienceErrorCode.ConsentPersistFailed || raisedAgain) return;
+                    raisedAgain = true;
+                    ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+                };
+                ImmutableAudience.Init(config);
+
+                ImmutableAudience.EraseAndStop();
+
+                Assert.IsTrue(raisedAgain, "precondition: consent was raised during the erase");
+                Assert.AreEqual(ConsentLevel.Anonymous, ImmutableAudience.CurrentConsent, "so the erase took its early exit");
+                CollectionAssert.Contains(File.ReadAllLines(MarkerPath), "synced:" + name);
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(stuck);
+            }
+        }
+
+        [Test]
+        public void Init_AfterACrashMidErase_ErasesEverything_AndClearsTheMarker()
+        {
+            var erasedAnonymousId = Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous);
+            Identity.ClearCache();
+            new DiskStore(_testDir).Write("{\"type\":\"track\",\"eventName\":\"old_event\"}");
+            var oldEvent = QueuedFiles().Single();
+            File.WriteAllText(AudiencePaths.GAIDFile(_testDir), "gaid\n0");
+            // The erase got this far, then the process died before it deleted anything.
+            Assert.IsTrue(ImmutableAudience.BeginErase(_testDir));
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            var errors = CollectErrors(config);
+
+            ImmutableAudience.Init(config);
+
+            Assert.IsFalse(File.Exists(oldEvent), "the queue is erased: nothing says which files are survivors");
+            Assert.IsFalse(File.Exists(AudiencePaths.GAIDFile(_testDir)));
+            Assert.IsFalse(File.Exists(MarkerPath));
+            Assert.AreEqual(0, EraseFailures(errors));
+            Assert.AreNotEqual(erasedAnonymousId, ImmutableAudience.AnonymousId);
+        }
+
+        [Test]
+        public void EraseAndStop_HasTheMarkerOnDisk_WhileTheEraseIsRunning()
+        {
+            // A consent file that cannot be saved raises OnError from inside the erase.
+            Directory.CreateDirectory(AudiencePaths.ConsentFile(_testDir));
+            var config = MakeConfig(ConsentLevel.Full);
+            string[] duringErase = null;
+            config.OnError = err =>
+            {
+                if (err.Code != AudienceErrorCode.ConsentPersistFailed || duringErase != null) return;
+                duringErase = File.Exists(MarkerPath) ? File.ReadAllLines(MarkerPath) : new string[0];
+            };
+            ImmutableAudience.Init(config);
+            ImmutableAudience.Track("queued");
+            ImmutableAudience.FlushQueueToDiskForTesting();
+
+            ImmutableAudience.EraseAndStop();
+
+            Assert.IsNotNull(duringErase, "precondition: the erase raised OnError");
+            CollectionAssert.Contains(duringErase, "unknown", "written before the erase, so a crash still leaves it");
+            Assert.IsFalse(File.Exists(MarkerPath), "and gone again once everything was deleted");
         }
 
         [Test]
