@@ -87,6 +87,9 @@ namespace Immutable.Audience
         // layer; null in pure-C# environments and on non-Android platforms.
         internal static volatile Func<string?>? MobileInstallReferrerProvider;
 
+        // Tests set this to run code between a retry's deletes and its save, as a sender thread could.
+        internal static volatile Action? RetryDeletedForTesting;
+
         // Returns the current iOS ATT status int (0=notDetermined, 1=restricted,
         // 2=denied, 3=authorized). Read at Init for tracking_authorization_changed
         // detection; OnResume does not call it. Set by the Unity layer on iOS; null elsewhere.
@@ -207,6 +210,10 @@ namespace Immutable.Audience
         /// <summary>
         /// Number of unsent events, in memory and on disk.
         /// </summary>
+        /// <remarks>
+        /// A file on disk that is never sent is not counted: one an erase could not
+        /// delete, or one that was sent but could not be deleted afterwards.
+        /// </remarks>
         public static int QueueSize
         {
             get
@@ -277,6 +284,7 @@ namespace Immutable.Audience
                 if (initialLevel < AutocaptureGroups.MinimumConsent(AutocaptureGroup.Scenes)) _scenes.Reset();
 
                 _store = new DiskStore(config.PersistentDataPath);
+                ConsentSyncQueue.BeginRun();
                 // Files an earlier erase could not delete are tried again before anything can be sent. No
                 // identity file may exist at a saved None, marker or not. Other queued events are left alone.
                 eraseLeftBehind = RetryPendingErase(
@@ -327,7 +335,18 @@ namespace Immutable.Audience
             // Only the persisted level: config.Consent is often None until the
             // game's consent screen has loaded, and that is not a withdrawal.
             if (persistedConsent.HasValue && persistedConsent.Value < ConsentLevel.Full)
-                CachedAdIds.DeleteForLevel(config.PersistentDataPath!, persistedConsent.Value);
+            {
+                var adIdsLeft = new EraseMarker();
+                CachedAdIds.DeleteForLevel(config.PersistentDataPath!, persistedConsent.Value, adIdsLeft);
+                // The retry above already reported the ones it listed.
+                if (eraseLeftBehind != null) adIdsLeft.AdIdFiles.ExceptWith(eraseLeftBehind.AdIdFiles);
+                if (!adIdsLeft.IsEmpty)
+                {
+                    var recordSaved = EraseMarker.Add(config.PersistentDataPath!, adIdsLeft);
+                    NotifyErrorCallback(config.OnError, AudienceErrorCode.EraseFailed,
+                        EraseFailedMessage("Init", adIdsLeft, recordSaved));
+                }
+            }
 
             // session_start fires before game_launch so the wire stream
             // shows the new sessionId ahead of the launch event.
@@ -824,15 +843,19 @@ namespace Immutable.Audience
         /// level they were captured with and are still sent (use
         /// <see cref="EraseAndStop"/> to drop them too). Dropping below
         /// <see cref="ConsentLevel.Full"/> also deletes the cached Android
-        /// advertising id and install referrer. Raising consent during a run
+        /// advertising id and install referrer. A file that cannot be deleted
+        /// (identity, advertising id or install referrer) is reported with
+        /// <see cref="AudienceErrorCode.EraseFailed"/> and never reused or read.
+        /// Raising consent during a run
         /// does not add advertising ids until the next launch, because they
         /// are read once, at <see cref="Init"/>, and only at Full.
         /// </remarks>
         /// <param name="level">The new consent level.</param>
-        public static void SetConsent(ConsentLevel level) => SetConsentCore(level, erasing: false);
+        public static void SetConsent(ConsentLevel level) => SetConsentCore(level, null);
 
-        // erasing: EraseAndStop is the caller. It records and reports what it could not delete itself.
-        private static void SetConsentCore(ConsentLevel level, bool erasing)
+        // erasing: EraseAndStop is the caller. It gets the files this change could not delete in the list
+        // it passes, and records and reports them itself. Otherwise this records and reports them.
+        internal static void SetConsentCore(ConsentLevel level, EraseMarker? erasing)
         {
             if (!_initialized) return;
 
@@ -916,6 +939,7 @@ namespace Immutable.Audience
             // Phase 2 outside _initLock.
             PersistConsent(config, level);
 
+            var notDeleted = erasing ?? new EraseMarker();
             if (level == ConsentLevel.None)
             {
                 // Events already queued keep the consent level (and userId) they
@@ -924,18 +948,20 @@ namespace Immutable.Audience
                 // session is disposed and identity wiped so nothing new is
                 // captured, but previously-recorded events are not purged.
                 oldSession?.Dispose();
-                if (!Identity.Reset(config.PersistentDataPath!) && !erasing)
-                {
-                    // Without a record the next opt-in would read the surviving file and bring the ids back.
-                    var recordSaved = EraseMarker.AddIdentity(config.PersistentDataPath!);
-                    NotifyErrorCallback(config.OnError, AudienceErrorCode.EraseFailed,
-                        EraseFailedMessage("SetConsent(None)", new EraseMarker { Identity = true }, recordSaved));
-                }
+                if (!Identity.Reset(config.PersistentDataPath!)) notDeleted.Identity = true;
             }
 
             // Cached files only. Queued events are never touched.
             if (level < ConsentLevel.Full && level < previous)
-                CachedAdIds.DeleteForLevel(config.PersistentDataPath!, level);
+                CachedAdIds.DeleteForLevel(config.PersistentDataPath!, level, notDeleted);
+
+            if (erasing == null && !notDeleted.IsEmpty)
+            {
+                // Without a record the next opt-in would read a surviving identity file and bring the ids back.
+                var recordSaved = EraseMarker.Add(config.PersistentDataPath!, notDeleted);
+                NotifyErrorCallback(config.OnError, AudienceErrorCode.EraseFailed,
+                    EraseFailedMessage($"SetConsent({level})", notDeleted, recordSaved));
+            }
 
             newSession?.Start();
             if (level != ConsentLevel.None) SendPendingAutocapture();
@@ -959,8 +985,9 @@ namespace Immutable.Audience
         /// <see cref="AudienceConfig.OnError"/> receives
         /// <see cref="AudienceErrorCode.EraseFailed"/>. That covers the identity file,
         /// queued event files and cached advertising ID files. The SDK remembers
-        /// the files it could not delete: it never sends a queued event file or
-        /// reuses the identity file that is on that list, and it tries to delete
+        /// the files it could not delete: it never sends a queued event file,
+        /// reuses the identity file or reads a cached advertising ID or install
+        /// referrer file that is on that list, and it tries to delete
         /// them again at every <see cref="Init"/> and before
         /// <see cref="SetConsent"/> raises consent above <see cref="ConsentLevel.None"/>.
         /// A file that stays locked for good stays on disk but is never read or sent.
@@ -979,21 +1006,19 @@ namespace Immutable.Audience
             }
             if (config == null) return;
 
-            // The marker goes down first: a crash in the middle still leaves one, and no send reads a
-            // file while the erase runs. It shrinks to the files that survive.
             var path = config.PersistentDataPath!;
-            EraseMarker.Save(path, new EraseMarker { Unknown = true });
+            BeginErase(path);
 
             // Purges before the flip to drop what is already queued before SetConsent does its
             // I/O, and after it for events tracked in between. Queue and config are held
             // here because an OnError callback inside SetConsent may call Shutdown.
             var leftByFirstPurge = new EraseMarker();
             queue?.PurgeAll(leftByFirstPurge);
-            SetConsentCore(ConsentLevel.None, erasing: true);
+            SetConsentCore(ConsentLevel.None, leftByFirstPurge);
             if (_state.Level != ConsentLevel.None)
             {
                 // another thread raised consent again
-                EraseMarker.Save(path, leftByFirstPurge);
+                EraseMarker.SaveKeepingSynced(path, leftByFirstPurge);
                 return;
             }
 
@@ -1011,11 +1036,16 @@ namespace Immutable.Audience
             if (ConsentStore.Load(path) != ConsentLevel.None)
                 PersistConsent(config, ConsentLevel.None);
 
-            var recordSaved = EraseMarker.Save(path, left);
+            var recordSaved = EraseMarker.SaveKeepingSynced(path, left);
             if (!left.IsEmpty || !recordSaved)
                 NotifyErrorCallback(config.OnError, AudienceErrorCode.EraseFailed,
                     EraseFailedMessage("EraseAndStop", left, recordSaved));
         }
+
+        // The marker goes down before the erase deletes anything: a crash in the middle still leaves one, and
+        // no send reads a file while the erase runs. It shrinks to the files that survive.
+        internal static bool BeginErase(string persistentDataPath) =>
+            EraseMarker.SaveKeepingSynced(persistentDataPath, new EraseMarker { Unknown = true });
 
         // Deletes again what an earlier erase left behind, then saves what is still there (no marker when
         // nothing is). At a saved None, alsoIdentity deletes the identity file even without a marker.
@@ -1044,11 +1074,19 @@ namespace Immutable.Audience
             {
                 if (pending.Identity && !Identity.Reset(persistentDataPath)) left.Identity = true;
                 store.DeleteNamed(pending.QueueFiles, left);
+                store.DeleteSent(pending.SentFiles, left);
                 CachedAdIds.DeleteNamed(persistentDataPath, pending.AdIdFiles, left);
             }
 
-            recordSaved = EraseMarker.Save(persistentDataPath, left);
-            return left.IsEmpty && recordSaved ? null : left;
+            // Consent calls the backend was done with. unknown does not reach them: a pending opt-out must be sent.
+            ConsentSyncQueue.DeleteSynced(persistentDataPath, pending.SyncedFiles, left);
+
+            // A sender thread can list a file between the read above and here, so only what this retry handled goes.
+            RetryDeletedForTesting?.Invoke();
+            recordSaved = EraseMarker.Resolve(persistentDataPath, pending, left);
+            // Delivered files that stay are listed again and only logged: no erase was asked for.
+            var report = left.HasEraseEntries || (!recordSaved && pending.HasEraseEntries);
+            return report ? left : null;
         }
 
         private static string EraseFailedMessage(string who, EraseMarker left, bool recordSaved)
@@ -1205,6 +1243,11 @@ namespace Immutable.Audience
         /// <summary>
         /// Sends all pending events now.
         /// </summary>
+        /// <remarks>
+        /// An event file that was sent but cannot be deleted (for example a locked file)
+        /// is remembered and never sent again, so the flush still finishes. It is
+        /// deleted again at the next <see cref="Init"/>.
+        /// </remarks>
         /// <param name="cancellationToken">Cancellation token.</param>
         /// <returns>A task that completes when the flush finishes.</returns>
         public static async Task FlushAsync(CancellationToken cancellationToken = default)
@@ -1229,9 +1272,12 @@ namespace Immutable.Audience
 
             try
             {
+                // Checked here too: a batch that fails before it is sent never reaches the HTTP call that reports it.
+                cancellationToken.ThrowIfCancellationRequested();
                 while (!transport.IsInBackoffWindow &&
                        await transport.SendBatchAsync(cancellationToken).ConfigureAwait(false))
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                 }
             }
             catch (ObjectDisposedException)
@@ -1377,6 +1423,7 @@ namespace Immutable.Audience
             lock (_initLock)
             {
                 _state = ConsentState.None;
+                RetryDeletedForTesting = null;
                 // Defensive: Shutdown nulls _session too, but a future refactor
                 // that bails before that null must not leak a stale Session.
                 _session = null;

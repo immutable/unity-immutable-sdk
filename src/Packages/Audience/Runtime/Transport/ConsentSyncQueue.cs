@@ -17,7 +17,9 @@ namespace Immutable.Audience
     // the player's latest choice.
     //
     // Nothing else in the SDK touches this folder: Reset, SetConsent and the queue purge
-    // leave it alone, because a pending None call is what must survive an erase.
+    // leave it alone, because a pending None call is what must survive an erase. The one
+    // exception is a call the backend is done with whose file could not be deleted: it is
+    // listed in the erase marker, never sent again, and deleted by name at a later Init.
     internal sealed class ConsentSyncQueue
     {
         // ConsentSyncFailed fires for a 429 only after this many tries.
@@ -61,6 +63,10 @@ namespace Immutable.Audience
             }
         }
 
+        // Consent files already warned about in this run, so a stuck one is logged once.
+        private static readonly HashSet<string> Warned = new HashSet<string>(StringComparer.Ordinal);
+
+        private readonly string _persistentDataPath;
         private readonly string _dir;
         private readonly HttpClient _client;
         private readonly string _url;
@@ -78,9 +84,8 @@ namespace Immutable.Audience
         private Task? _pump;
         private long _lastTicks;
 
-        // Set when the folder or a saved call cannot be read, or a finished call cannot be
-        // deleted: sending waits for the next launch, because anything sent now would reach
-        // the backend before the older call that is stuck.
+        // Set when the folder or a saved call cannot be read: sending waits for the next launch,
+        // because anything sent now would reach the backend before the older call that is stuck.
         private bool _stalled;
 
         // ct is the Shutdown token: once cancelled, the pump stops and every call stays on disk.
@@ -92,12 +97,33 @@ namespace Immutable.Audience
             Action<AudienceErrorCode, string> notify,
             CancellationToken ct)
         {
+            _persistentDataPath = persistentDataPath;
             _dir = AudiencePaths.ConsentSyncDir(persistentDataPath);
             _client = client;
             _url = url;
             _publishableKey = publishableKey;
             _notify = notify;
             _ct = ct;
+        }
+
+        // Called at Init: a new run, so a stuck file is warned about once more.
+        internal static void BeginRun()
+        {
+            lock (Warned) Warned.Clear();
+        }
+
+        // Deletes consent files the backend was done with, by name. The names come from a marker that
+        // only accepts bare file names. Failures go back in survivors and are only logged: no erase was asked for.
+        internal static void DeleteSynced(string persistentDataPath, IEnumerable<string> names, EraseMarker survivors)
+        {
+            var dir = AudiencePaths.ConsentSyncDir(persistentDataPath);
+            foreach (var name in names)
+            {
+                var path = Path.Combine(dir, name);
+                if (TryDelete(path)) continue;
+                survivors.SyncedFiles.Add(name);
+                WarnNotDeleted(path);
+            }
         }
 
         // Called at Init: sends what an earlier run left behind.
@@ -273,24 +299,50 @@ namespace Immutable.Audience
             }
         }
 
-        // A file that cannot be deleted stays at the head and sending stops: dropped from
-        // memory alone, it would be sent again at the next launch, after the newer calls.
+        // The backend is done with this call, so it leaves the list now and newer calls go out in order.
+        // A file that cannot be deleted is listed in the erase marker instead: the next launch would
+        // otherwise send it again, ahead of the newer calls. If the list cannot be saved either, nothing
+        // would stop that replay after a later opt-out, so the call and everything newer wait for the
+        // next launch, which sends them oldest first.
         private void Remove(Entry entry)
         {
+            var held = false;
             lock (_gate)
             {
-                if (entry.FilePath != null && !TryDelete(entry.FilePath))
+                _pending.Remove(entry);
+                if (entry.FilePath == null || TryDelete(entry.FilePath)) return;
+
+                var stuck = new EraseMarker();
+                stuck.SyncedFiles.Add(Path.GetFileName(entry.FilePath));
+                if (EraseMarker.Add(_persistentDataPath, stuck))
                 {
-                    _stalled = true;
+                    WarnNotDeleted(entry.FilePath);
                     return;
                 }
-                _pending.Remove(entry);
+
+                _pending.Insert(0, entry);
+                _stalled = true;
+                held = true;
             }
+
+            if (held)
+                _notify(AudienceErrorCode.ConsentSyncFailed,
+                    "Consent sync paused: a sent consent change could not be deleted or recorded, so the rest wait for the next launch");
+        }
+
+        private static void WarnNotDeleted(string path)
+        {
+            lock (Warned)
+            {
+                if (!Warned.Add(path)) return;
+            }
+            Log.Warn(AudienceLogs.ConsentSyncFileNotDeleted(Path.GetFileName(path)));
         }
 
         // Reads the folder once, oldest first. A file that cannot be parsed, or is past the
         // stale window, is deleted. One that cannot be read stops the load and the sending,
-        // so the files behind it keep their place for the next launch.
+        // so the files behind it keep their place for the next launch. A file the erase marker
+        // lists as handled is skipped: it was sent already, and only its delete failed.
         private void LoadLocked()
         {
             if (_loaded) return;
@@ -311,6 +363,7 @@ namespace Immutable.Audience
             }
 
             Array.Sort(paths, (a, b) => string.CompareOrdinal(Path.GetFileName(a), Path.GetFileName(b)));
+            var handled = EraseMarker.Load(_persistentDataPath)?.SyncedFiles;
             var staleBefore = DateTime.UtcNow.AddDays(-Constants.StaleEventDays);
 
             // Before the read loop, which can stop early: new calls must sort after every file here.
@@ -319,6 +372,8 @@ namespace Immutable.Audience
 
             foreach (var path in paths)
             {
+                if (handled != null && handled.Contains(Path.GetFileName(path))) continue;
+
                 var ticks = TicksOf(path);
                 if (ticks.HasValue)
                 {
@@ -406,6 +461,7 @@ namespace Immutable.Audience
                 File.Delete(path);
                 return true;
             }
+            catch (DirectoryNotFoundException) { return true; }
             catch (IOException) { return false; }
             catch (UnauthorizedAccessException) { return false; }
         }

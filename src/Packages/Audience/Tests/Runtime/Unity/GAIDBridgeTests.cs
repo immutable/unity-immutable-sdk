@@ -93,6 +93,44 @@ namespace Immutable.Audience.Tests
         }
 
         // -----------------------------------------------------------------
+        // Files an erase could not delete
+        // -----------------------------------------------------------------
+
+        [Test]
+        public void GetCached_WhenAnEraseLeftTheFileBehind_ReturnsNull()
+        {
+            GAIDBridge.WriteCacheEntry(_testDir, "erased-gaid", limitAdTracking: false);
+            var marker = new EraseMarker();
+            marker.AdIdFiles.Add("gaid");
+            EraseMarker.Save(_testDir, marker);
+
+            Assert.IsNull(GAIDBridge.GetCached(_testDir), "the file holds an id the player asked to have deleted");
+        }
+
+        [Test]
+        public void GetCached_WhileTheEraseListCannotBeTrusted_ReturnsNull()
+        {
+            GAIDBridge.WriteCacheEntry(_testDir, "erased-gaid", limitAdTracking: false);
+            EraseMarker.Save(_testDir, new EraseMarker { Unknown = true });
+
+            Assert.IsNull(GAIDBridge.GetCached(_testDir));
+        }
+
+        [Test]
+        public void GetCached_WhenTheEraseListNamesOtherFiles_StillReadsTheFile()
+        {
+            GAIDBridge.WriteCacheEntry(_testDir, "kept-gaid", limitAdTracking: false);
+            var marker = new EraseMarker();
+            marker.AdIdFiles.Add("install_referrer");
+            EraseMarker.Save(_testDir, marker);
+
+            var info = GAIDBridge.GetCached(_testDir);
+
+            Assert.IsTrue(info.HasValue);
+            Assert.AreEqual("kept-gaid", info!.Value.Gaid);
+        }
+
+        // -----------------------------------------------------------------
         // EnsureFetchStarted
         // -----------------------------------------------------------------
 

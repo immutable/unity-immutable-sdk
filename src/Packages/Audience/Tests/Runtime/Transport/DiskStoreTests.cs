@@ -319,6 +319,162 @@ namespace Immutable.Audience.Tests
         }
 
         [Test]
+        public void Delete_DeletesTheFiles_AndListsNothing()
+        {
+            var sent = WriteEvent("{\"event\":\"sent\"}");
+
+            _store.Delete(new[] { sent });
+
+            Assert.IsFalse(File.Exists(sent));
+            Assert.IsNull(EraseMarker.Load(_testDir));
+        }
+
+        [Test]
+        public void Delete_ListsAFileItCouldNotDelete_SoItIsNeverReadAgain()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var stuck = WriteEvent("{\"event\":\"sent\"}");
+            TestDefaults.BlockDelete(stuck);
+            try
+            {
+                _store.Delete(new[] { stuck });
+
+                var listed = EraseMarker.Load(_testDir);
+                CollectionAssert.AreEqual(new[] { NameOf(stuck) }, listed.SentFiles.ToArray());
+                Assert.IsEmpty(listed.QueueFiles, "it was delivered, not erased");
+                Assert.IsFalse(listed.HasEraseEntries);
+                Assert.IsTrue(File.Exists(stuck), "precondition: the file really is still there");
+                Assert.IsEmpty(_store.ReadBatch(10), "it would be sent again");
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(stuck);
+            }
+        }
+
+        [Test]
+        public void Delete_WhenTheListCannotBeSaved_StillSkipsTheFileForTheRestOfTheRun()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            // A folder where the marker's temporary file goes: nothing can be saved, on any platform.
+            Directory.CreateDirectory(AudiencePaths.ErasePendingFile(_testDir) + ".tmp");
+            var stuck = WriteEvent("{\"event\":\"sent\"}");
+            TestDefaults.BlockDelete(stuck);
+            try
+            {
+                _store.Delete(new[] { stuck });
+
+                Assert.IsFalse(File.Exists(AudiencePaths.ErasePendingFile(_testDir)), "precondition: no list on disk");
+                Assert.IsEmpty(_store.ReadBatch(10));
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(stuck);
+            }
+        }
+
+        [Test]
+        public void Delete_ListsOnlyTheFilesItCouldNotDelete()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var stuck = WriteEvent("{\"event\":\"stuck\"}");
+            TestDefaults.BlockDelete(stuck);
+            try
+            {
+                // A file that is already gone counts as deleted.
+                _store.Delete(new[] { stuck, Path.Combine(AudiencePaths.QueueDir(_testDir), "1_gone.json") });
+
+                CollectionAssert.AreEqual(new[] { NameOf(stuck) }, EraseMarker.Load(_testDir).SentFiles.ToArray());
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(stuck);
+            }
+        }
+
+        [Test]
+        public void Count_DoesNotCountTheFilesTheMarkerLists()
+        {
+            var listed = WriteEvent("{\"event\":\"listed\"}");
+            Thread.Sleep(5);
+            WriteEvent("{\"event\":\"other\"}");
+            var marker = new EraseMarker();
+            marker.QueueFiles.Add(NameOf(listed));
+            EraseMarker.Save(_testDir, marker);
+
+            Assert.AreEqual(1, _store.Count(), "a listed file is never sent");
+        }
+
+        [Test]
+        public void Count_DoesNotCountDeliveredFilesTheMarkerLists()
+        {
+            var delivered = WriteEvent("{\"event\":\"delivered\"}");
+            Thread.Sleep(5);
+            WriteEvent("{\"event\":\"other\"}");
+            var marker = new EraseMarker();
+            marker.SentFiles.Add(NameOf(delivered));
+            EraseMarker.Save(_testDir, marker);
+
+            Assert.AreEqual(1, _store.Count());
+            CollectionAssert.DoesNotContain(_store.ReadBatch(10), delivered);
+        }
+
+        [Test]
+        public void DeleteSent_DeletesTheNamedFiles_AndKeepsThoseThatStay()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var stuck = WriteEvent("{\"event\":\"stuck\"}");
+            var survivors = new EraseMarker();
+            TestDefaults.BlockDelete(stuck);
+            try
+            {
+                Assert.IsFalse(_store.DeleteSent(new[] { NameOf(stuck), "1_gone.json" }, survivors));
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(stuck);
+            }
+
+            CollectionAssert.AreEqual(new[] { NameOf(stuck) }, survivors.SentFiles.ToArray());
+            Assert.IsEmpty(survivors.QueueFiles, "a delivered file that stays is not an erase failure");
+            Assert.IsTrue(_store.DeleteSent(new[] { NameOf(stuck) }, new EraseMarker()), "free now");
+        }
+
+        [Test]
+        public void Count_WithAnUnknownMarker_IsZero()
+        {
+            WriteEvent("{\"event\":\"a\"}");
+            WriteEvent("{\"event\":\"b\"}");
+            File.WriteAllText(AudiencePaths.ErasePendingFile(_testDir), "garbage");
+
+            Assert.AreEqual(0, _store.Count(), "no file can be told apart from a survivor, so none is sent");
+        }
+
+        [Test]
+        public void Count_WithAMarkerForOtherFiles_CountsEveryEventFile()
+        {
+            WriteEvent("{\"event\":\"a\"}");
+            var marker = new EraseMarker { Identity = true };
+            marker.AdIdFiles.Add("gaid");
+            EraseMarker.Save(_testDir, marker);
+
+            Assert.AreEqual(1, _store.Count());
+        }
+
+        [Test]
+        public void Count_WhenTheListCouldNotBeSaved_StillLeavesOutTheFilesOnIt()
+        {
+            var listed = WriteEvent("{\"event\":\"listed\"}");
+            Directory.CreateDirectory(AudiencePaths.ErasePendingFile(_testDir) + ".tmp");
+            var marker = new EraseMarker();
+            marker.QueueFiles.Add(NameOf(listed));
+
+            Assert.IsFalse(EraseMarker.Save(_testDir, marker), "precondition: the list is not on disk");
+
+            Assert.AreEqual(0, _store.Count());
+        }
+
+        [Test]
         public void Count_ReflectsNumberOfFilesOnDisk()
         {
             Assert.AreEqual(0, _store.Count());

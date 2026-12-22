@@ -49,6 +49,14 @@ namespace Immutable.Audience
             }
         }
 
+        // True when an erase left this file behind, or the list of such files cannot be trusted. It may hold
+        // erased values, so the caller must not read it.
+        internal static bool IsHiddenByErase(string persistentDataPath, string fileName)
+        {
+            var marker = EraseMarker.Load(persistentDataPath);
+            return marker != null && (marker.Unknown || marker.AdIdFiles.Contains(fileName));
+        }
+
         internal static bool IsCachedFileName(string name)
         {
             const string probe = "";

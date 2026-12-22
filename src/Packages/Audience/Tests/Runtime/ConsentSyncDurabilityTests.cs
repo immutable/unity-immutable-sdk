@@ -563,6 +563,327 @@ namespace Immutable.Audience.Tests
             Assert.AreEqual("full", online.Statuses()[0]);
         }
 
+        // A call the backend is done with, whose file cannot be deleted, must not hold back the newer ones.
+
+        // Delivers one call (the backend answers `answer`) and leaves its file undeletable, as a virus scanner
+        // would. Returns the file. Undo with TestDefaults.AllowDelete.
+        private string LeaveAHandledCallStuck(HttpStatusCode answer, string status = "full")
+        {
+            var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var handler = new Handler
+            {
+                Respond = async (n, ct) =>
+                {
+                    await release.Task.ConfigureAwait(false);
+                    return Reply(answer);
+                },
+            };
+            using var client = new HttpClient(handler, disposeHandler: false);
+            var queue = NewQueue(client);
+            queue.Add(CallBody(status));
+            WaitUntil(() => handler.Count == 1, "the PUT");
+            var stuck = ConsentFiles().Single();
+            TestDefaults.BlockDelete(stuck);
+            release.SetResult(true);
+            Assert.IsTrue(queue.WaitForIdle(TimeSpan.FromSeconds(5)));
+            Assert.IsTrue(File.Exists(stuck), "precondition: the file could not be deleted");
+            return stuck;
+        }
+
+        private static int EraseFailures(List<AudienceError> raised)
+        {
+            lock (raised) return raised.Count(e => e.Code == AudienceErrorCode.EraseFailed);
+        }
+
+        private AudienceConfig MakeConfigCollecting(Handler handler, List<AudienceError> raised)
+        {
+            var config = MakeConfig(handler);
+            config.OnError = e => { lock (raised) raised.Add(e); };
+            return config;
+        }
+
+        [TestCase(HttpStatusCode.NoContent)]
+        [TestCase(HttpStatusCode.BadRequest)]
+        public void HandledCall_WithAStuckFile_DoesNotHoldBackTheNextCall(HttpStatusCode firstAnswer)
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var online = new Handler
+            {
+                Respond = async (n, ct) =>
+                {
+                    if (n == 1) await release.Task.ConfigureAwait(false);
+                    return Reply(n == 1 ? firstAnswer : HttpStatusCode.NoContent);
+                },
+            };
+            using var client = new HttpClient(online, disposeHandler: false);
+            var queue = NewQueue(client);
+            queue.Add(CallBody("full"));
+            WaitUntil(() => online.Count == 1, "the first PUT");
+            queue.Add(CallBody("none"));
+            var stuck = ConsentFiles().First();
+            TestDefaults.BlockDelete(stuck);
+            try
+            {
+                release.SetResult(true);
+
+                WaitUntil(() => online.Count == 2, "the opt-out to reach the backend");
+                Assert.IsTrue(queue.WaitForIdle(TimeSpan.FromSeconds(5)));
+                Assert.AreEqual(new[] { "full", "none" }, online.Statuses(), "in order, and none is not held back");
+                var listed = EraseMarker.Load(_testDir);
+                CollectionAssert.Contains(listed.SyncedFiles, Path.GetFileName(stuck));
+                Assert.IsFalse(listed.HasEraseEntries, "it is no erase");
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(stuck);
+            }
+        }
+
+        [TestCase(HttpStatusCode.NoContent)]
+        [TestCase(HttpStatusCode.BadRequest)]
+        public void HandledCall_WithAStuckFile_IsNotSentAgainAfterARestart_ButNewerCallsAre(HttpStatusCode answer)
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var stuck = LeaveAHandledCallStuck(answer);
+            try
+            {
+                var next = new Handler();
+                using var nextClient = new HttpClient(next, disposeHandler: false);
+                var restarted = NewQueue(nextClient);
+                restarted.Resume();
+                restarted.Add(CallBody("anonymous"));
+
+                WaitUntil(() => next.Count == 1, "the newer call");
+                Assert.IsTrue(restarted.WaitForIdle(TimeSpan.FromSeconds(5)));
+                Assert.AreEqual(new[] { "anonymous" }, next.Statuses(), "the stale call is not replayed");
+                Assert.IsTrue(File.Exists(stuck), "it is still on disk, and still not sent");
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(stuck);
+            }
+        }
+
+        [Test]
+        public void HandledCall_WhenTheListCannotBeSaved_HoldsItAndNewerCallsForTheNextLaunch()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            // A folder where the marker's temporary file goes: nothing can be saved, on any platform.
+            Directory.CreateDirectory(AudiencePaths.ErasePendingFile(_testDir) + ".tmp");
+
+            var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var first = new Handler { Respond = async (n, ct) => { await release.Task.ConfigureAwait(false); return Reply(HttpStatusCode.NoContent); } };
+            using var firstClient = new HttpClient(first, disposeHandler: false);
+            var raised = new List<AudienceErrorCode>();
+            var queue = new ConsentSyncQueue(_testDir, firstClient, Constants.ConsentUrl(), Key,
+                (c, m) => { lock (raised) raised.Add(c); }, CancellationToken.None);
+            queue.Add(CallBody("full"));
+            WaitUntil(() => first.Count == 1, "the PUT");
+            // The opt-out is made while the first call is still in flight.
+            queue.Add(CallBody("none"));
+            var stuck = ConsentFiles().OrderBy(f => Path.GetFileName(f), StringComparer.Ordinal).First();
+            TestDefaults.BlockDelete(stuck);
+            try
+            {
+                release.SetResult(true);
+                Assert.IsTrue(queue.WaitForIdle(TimeSpan.FromSeconds(5)));
+                Assert.IsTrue(File.Exists(stuck), "precondition: the file could not be deleted");
+                Assert.IsFalse(File.Exists(AudiencePaths.ErasePendingFile(_testDir)), "precondition: nothing was saved");
+                lock (raised) CollectionAssert.AreEqual(new[] { AudienceErrorCode.ConsentSyncFailed }, raised);
+                Assert.AreEqual(1, first.Count, "the opt-out waits behind the held call");
+                Assert.AreEqual(2, ConsentFiles().Count());
+
+                // The fault is gone at the next launch: both calls go out, oldest first, so the latest choice wins.
+                TestDefaults.AllowDelete(stuck);
+                EraseMarker.ForgetUnsavedForTests(_testDir);
+                var next = new Handler();
+                using var nextClient = new HttpClient(next, disposeHandler: false);
+                var restarted = NewQueue(nextClient);
+                restarted.Resume();
+
+                WaitUntil(() => next.Count == 2, "both calls after the restart");
+                Assert.AreEqual(new[] { "full", "none" }, next.Statuses());
+            }
+            finally
+            {
+                if (File.Exists(stuck)) TestDefaults.AllowDelete(stuck);
+            }
+        }
+
+        [Test]
+        public void Init_WithTheFileStillStuck_SendsNoStaleCall_RaisesNoEraseFailed_AndKeepsTheEntry()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var stuck = LeaveAHandledCallStuck(HttpStatusCode.NoContent);
+            try
+            {
+                var online = new Handler();
+                var raised = new List<AudienceError>();
+                ImmutableAudience.Init(MakeConfigCollecting(online, raised));
+                ImmutableAudience.SetConsent(ConsentLevel.None);
+
+                WaitUntil(() => online.Count == 1, "the opt-out");
+                ImmutableAudience.Shutdown();
+                Assert.AreEqual(new[] { "none" }, online.Statuses(), "the stale full is not replayed");
+                Assert.AreEqual(0, EraseFailures(raised), "the call was delivered: no erase was asked for");
+                Assert.IsTrue(File.Exists(stuck));
+                CollectionAssert.Contains(EraseMarker.Load(_testDir).SyncedFiles, Path.GetFileName(stuck));
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(stuck);
+            }
+        }
+
+        [Test]
+        public void StuckFile_IsDeletedAtTheNextInitOnceFree_AndTheEntryGoes()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var stuck = LeaveAHandledCallStuck(HttpStatusCode.NoContent);
+            TestDefaults.AllowDelete(stuck);
+            var online = new Handler();
+            var raised = new List<AudienceError>();
+
+            ImmutableAudience.Init(MakeConfigCollecting(online, raised));
+            ImmutableAudience.SetConsent(ConsentLevel.None);
+            WaitUntil(() => online.Count == 1, "the opt-out");
+            ImmutableAudience.Shutdown();
+
+            Assert.IsFalse(File.Exists(stuck), "deleted by the retry at Init");
+            Assert.IsFalse(File.Exists(AudiencePaths.ErasePendingFile(_testDir)), "and the list is gone");
+            Assert.AreEqual(new[] { "none" }, online.Statuses());
+            Assert.AreEqual(0, EraseFailures(raised));
+        }
+
+        [Test]
+        public void Init_ClearsAnEntryWhoseFileIsAlreadyGone()
+        {
+            EraseMarker.Save(_testDir, new EraseMarker { SyncedFiles = { "0000000000000000001_gone.json" } });
+
+            ImmutableAudience.Init(MakeConfig(new Handler()));
+
+            Assert.IsFalse(File.Exists(AudiencePaths.ErasePendingFile(_testDir)), "a file that is gone counts as deleted");
+        }
+
+        [Test]
+        public void StuckFile_IsDeletedWhenConsentIsRaisedOnceFree()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var stuck = LeaveAHandledCallStuck(HttpStatusCode.NoContent);
+            ConsentStore.Save(_testDir, ConsentLevel.None);
+            var online = new Handler();
+            try
+            {
+                ImmutableAudience.Init(MakeConfig(online));
+                Assert.IsTrue(File.Exists(stuck), "precondition: still stuck at Init");
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(stuck);
+            }
+
+            ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+            WaitUntil(() => online.Count == 1, "the new call");
+            ImmutableAudience.Shutdown();
+
+            Assert.IsFalse(File.Exists(stuck));
+            Assert.IsFalse(File.Exists(AudiencePaths.ErasePendingFile(_testDir)));
+            Assert.AreEqual(new[] { "anonymous" }, online.Statuses());
+        }
+
+        [Test]
+        public void StuckFile_IsWarnedAboutOncePerRun()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var stuck = LeaveAHandledCallStuck(HttpStatusCode.NoContent);
+            ConsentStore.Save(_testDir, ConsentLevel.None);
+            var lines = new List<string>();
+            var previousWriter = Log.Writer;
+            Log.Writer = line => { lock (lines) lines.Add(line); };
+            try
+            {
+                ImmutableAudience.Init(MakeConfig(new Handler()));
+                // Raising consent from None tries the delete again.
+                ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+                ImmutableAudience.Shutdown();
+
+                lock (lines)
+                    Assert.AreEqual(1, lines.Count(l => l.Contains(Path.GetFileName(stuck)) && l.Contains("could not be deleted")));
+            }
+            finally
+            {
+                Log.Writer = previousWriter;
+                TestDefaults.AllowDelete(stuck);
+            }
+        }
+
+        [Test]
+        public void EraseAndStop_KeepsTheListOfHandledConsentFiles()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var stuck = LeaveAHandledCallStuck(HttpStatusCode.NoContent);
+            try
+            {
+                var raised = new List<AudienceError>();
+                ImmutableAudience.Init(MakeConfigCollecting(new Handler(), raised));
+
+                ImmutableAudience.EraseAndStop();
+
+                var listed = EraseMarker.Load(_testDir);
+                CollectionAssert.Contains(listed.SyncedFiles, Path.GetFileName(stuck),
+                    "an erase does not touch the consent calls, so it must not forget which were sent");
+                Assert.IsFalse(listed.Unknown);
+                Assert.AreEqual(0, EraseFailures(raised));
+                Assert.IsTrue(File.Exists(stuck));
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(stuck);
+            }
+        }
+
+        [Test]
+        public void UnknownMarker_HidesNoConsentCall()
+        {
+            Seed(DateTime.UtcNow.Ticks - 10, "pending", CallBody("none"));
+            Directory.CreateDirectory(AudiencePaths.AudienceDir(_testDir));
+            File.WriteAllText(AudiencePaths.ErasePendingFile(_testDir), "unknown\n");
+            var online = new Handler();
+            using var client = new HttpClient(online, disposeHandler: false);
+            var queue = NewQueue(client);
+
+            queue.Resume();
+
+            WaitUntil(() => online.Count == 1, "the pending opt-out");
+            Assert.IsTrue(queue.WaitForIdle(TimeSpan.FromSeconds(5)));
+            Assert.AreEqual(new[] { "none" }, online.Statuses(), "an unknown list covers event files, not consent calls");
+            Assert.AreEqual(0, ConsentFiles().Length);
+        }
+
+        [Test]
+        public void CorruptSyncedLine_MarksTheListUnknown_ButTouchesNoConsentCall()
+        {
+            var now = DateTime.UtcNow.Ticks;
+            Seed(now - 20, "handled", CallBody("full"));
+            Seed(now - 10, "pending", CallBody("none"));
+            var handled = Path.GetFileName(Directory.GetFiles(ConsentDir(), "*_handled.json").Single());
+            Directory.CreateDirectory(AudiencePaths.AudienceDir(_testDir));
+            File.WriteAllText(AudiencePaths.ErasePendingFile(_testDir), "synced:" + handled + "\nsynced:../escape.json\n");
+            var online = new Handler();
+            var raised = new List<AudienceError>();
+
+            ImmutableAudience.Init(MakeConfigCollecting(online, raised));
+            WaitUntil(() => online.Count == 1, "the pending opt-out");
+            ImmutableAudience.Shutdown();
+
+            Assert.AreEqual(new[] { "none" }, online.Statuses(), "unknown hides no consent call, and the listed one is skipped");
+            Assert.IsFalse(File.Exists(Path.Combine(ConsentDir(), handled)), "the listed name is deleted");
+            Assert.AreEqual(0, ConsentFiles().Length, "the pending call was sent and deleted, not erased unsent");
+            Assert.IsFalse(File.Exists(AudiencePaths.ErasePendingFile(_testDir)));
+            Assert.AreEqual(0, EraseFailures(raised));
+        }
+
 #if NET8_0_OR_GREATER
         // Headless build only: relies on .NET enforcing FileShare.None between two opens.
         [Test]
@@ -583,58 +904,6 @@ namespace Immutable.Audience.Tests
                 Assert.IsTrue(queue.WaitForIdle(TimeSpan.FromSeconds(5)), "sending stops once a file cannot be read");
                 Assert.AreEqual(0, online.Count, "the newer call must not overtake the one that cannot be read");
                 Assert.AreEqual(2, ConsentFiles().Length, "both stay on disk");
-            }
-
-            var next = new Handler();
-            using var nextClient = new HttpClient(next, disposeHandler: false);
-            NewQueue(nextClient).Resume();
-            WaitUntil(() => next.Count == 2 && ConsentFiles().Length == 0, "the next launch to send both");
-            Assert.AreEqual(new[] { "full", "none" }, next.Statuses(), "oldest first");
-        }
-
-        [Test]
-        public void DeleteFailureAfter2xx_PausesSending_SoAnOlderCallIsNotResentAfterANewerOne()
-        {
-            if (OperatingSystem.IsWindows()) Assert.Ignore("needs Unix folder permissions");
-
-            var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var online = new Handler
-            {
-                Respond = async (n, ct) =>
-                {
-                    if (n == 1) await release.Task.ConfigureAwait(false);
-                    return Reply(HttpStatusCode.NoContent);
-                },
-            };
-            using var client = new HttpClient(online, disposeHandler: false);
-            var queue = NewQueue(client);
-            queue.Add(CallBody("full"));
-            WaitUntil(() => online.Count == 1, "the first PUT");
-            queue.Add(CallBody("none"));
-
-            var dir = ConsentDir();
-            var probe = Path.Combine(dir, "probe.txt");
-            File.WriteAllText(probe, "x");
-            var mode = File.GetUnixFileMode(dir);
-            File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
-            try
-            {
-                try
-                {
-                    File.Delete(probe);
-                    Assert.Ignore("folder permissions are not enforced here (running as root?)");
-                }
-                catch (UnauthorizedAccessException) { }
-
-                release.SetResult(true);
-
-                Assert.IsTrue(queue.WaitForIdle(TimeSpan.FromSeconds(5)), "sending stops once the delete fails");
-                Assert.AreEqual(1, online.Count, "the newer call must not be sent while the older one cannot be deleted");
-                Assert.AreEqual(2, ConsentFiles().Length);
-            }
-            finally
-            {
-                File.SetUnixFileMode(dir, mode);
             }
 
             var next = new Handler();
