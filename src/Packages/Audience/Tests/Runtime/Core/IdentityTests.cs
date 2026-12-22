@@ -1,4 +1,5 @@
 using System.IO;
+using System.Linq;
 using NUnit.Framework;
 
 namespace Immutable.Audience.Tests
@@ -21,6 +22,150 @@ namespace Immutable.Audience.Tests
             Identity.Reset(_testDir);
             if (Directory.Exists(_testDir))
                 Directory.Delete(_testDir, recursive: true);
+        }
+
+        // -----------------------------------------------------------------
+        // Reset: reports a file it could not delete
+        // -----------------------------------------------------------------
+
+        [Test]
+        public void Reset_ReturnsTrue_WhenTheFilesAreDeletedOrAbsent()
+        {
+            Assert.IsTrue(Identity.Reset(_testDir), "nothing on disk");
+
+            Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous);
+            File.WriteAllText(AudiencePaths.IdentityFile(_testDir) + ".tmp", "x");
+
+            Assert.IsTrue(Identity.Reset(_testDir));
+            Assert.IsFalse(File.Exists(AudiencePaths.IdentityFile(_testDir)));
+            Assert.IsFalse(File.Exists(AudiencePaths.IdentityFile(_testDir) + ".tmp"));
+        }
+
+        [TestCase("")]
+        [TestCase(".tmp")]
+        public void Reset_ReturnsFalse_WhenAFileCannotBeDeleted(string suffix)
+        {
+            // A folder where the file should be: File.Delete refuses it on every platform.
+            Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous);
+            var path = AudiencePaths.IdentityFile(_testDir);
+            if (suffix.Length == 0) File.Delete(path);
+            Directory.CreateDirectory(path + suffix);
+
+            Assert.IsFalse(Identity.Reset(_testDir));
+            Assert.IsNull(Identity.Get(_testDir), "the cached ids are cleared even when the file survives");
+        }
+
+        // An erase that left the identity file behind
+
+        // Models a file the erase could not delete: it still holds the erased ids.
+        private (string anonymousId, string deviceId) LeaveErasedFileBehind(params string[] otherEntries)
+        {
+            var anonymousId = Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous);
+            var deviceId = Identity.GetOrCreateDeviceId(_testDir, ConsentLevel.Anonymous);
+            Identity.ClearCache();
+            var marker = new EraseMarker { Identity = true };
+            foreach (var name in otherEntries) marker.QueueFiles.Add(name);
+            EraseMarker.Save(_testDir, marker);
+            return (anonymousId, deviceId);
+        }
+
+        [Test]
+        public void GetOrCreate_WhileTheErasedFileIsPending_DoesNotAdoptItsIds()
+        {
+            var erased = LeaveErasedFileBehind();
+
+            var anonymousId = Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous);
+            var deviceId = Identity.GetOrCreateDeviceId(_testDir, ConsentLevel.Anonymous);
+
+            Assert.AreNotEqual(erased.anonymousId, anonymousId);
+            Assert.AreNotEqual(erased.deviceId, deviceId);
+            StringAssert.Contains(anonymousId, File.ReadAllText(AudiencePaths.IdentityFile(_testDir)),
+                "the new ids are saved over the erased ones");
+        }
+
+        [Test]
+        public void GetOrCreate_WhenTheNewIdsReplaceTheErasedFile_TheIdentityEntryGoes()
+        {
+            LeaveErasedFileBehind("1_a.json");
+
+            Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous);
+
+            var marker = EraseMarker.Load(_testDir);
+            Assert.IsFalse(marker.Identity);
+            CollectionAssert.AreEqual(new[] { "1_a.json" }, marker.QueueFiles.ToArray(), "the other entries stay");
+        }
+
+        [Test]
+        public void GetOrCreate_WhenTheOnlyEntryWasTheIdentity_TheMarkerGoes()
+        {
+            LeaveErasedFileBehind();
+
+            Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous);
+
+            Assert.IsFalse(File.Exists(AudiencePaths.ErasePendingFile(_testDir)));
+        }
+
+        [Test]
+        public void GetOrCreate_WhenTheErasedFileCannotBeReplaced_KeepsTheNewIdsInMemoryOnly()
+        {
+            // A folder where the file should be: nothing can be written over it on any platform.
+            Directory.CreateDirectory(AudiencePaths.IdentityFile(_testDir));
+            EraseMarker.Save(_testDir, new EraseMarker { Identity = true });
+
+            var anonymousId = Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous);
+
+            Assert.IsNotNull(anonymousId);
+            Assert.AreEqual(anonymousId, Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous), "stable for the session");
+            Assert.IsTrue(EraseMarker.Load(_testDir).Identity, "the erased file is still listed");
+        }
+
+        [Test]
+        public void GetOrCreate_WithAnUnreadableMarker_DoesNotAdoptTheFile()
+        {
+            var erased = LeaveErasedFileBehind();
+            File.WriteAllText(AudiencePaths.ErasePendingFile(_testDir), "garbage");
+
+            Assert.AreNotEqual(erased.anonymousId, Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous));
+        }
+
+        [Test]
+        public void GetOrCreate_WhenOnlyOtherFilesArePending_StillAdoptsTheFile()
+        {
+            var anonymousId = Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous);
+            Identity.ClearCache();
+            var marker = new EraseMarker();
+            marker.QueueFiles.Add("1_a.json");
+            EraseMarker.Save(_testDir, marker);
+
+            Assert.AreEqual(anonymousId, Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous));
+        }
+
+        [Test]
+        public void Get_WhileTheErasedFileIsPending_ReturnsNull()
+        {
+            LeaveErasedFileBehind();
+
+            Assert.IsNull(Identity.Get(_testDir));
+        }
+
+        [Test]
+        public void RotateAnonymousId_WhileTheErasedFileIsPending_DoesNotReuseItsDeviceId()
+        {
+            var erased = LeaveErasedFileBehind();
+
+            Identity.RotateAnonymousId(_testDir);
+
+            Assert.AreNotEqual(erased.deviceId, Identity.GetOrCreateDeviceId(_testDir, ConsentLevel.Anonymous));
+        }
+
+        [Test]
+        public void RotateAnonymousId_WhenTheErasedFileCannotBeDeleted_DoesNotThrow()
+        {
+            // A folder where the file should be: File.Delete refuses it on every platform.
+            Directory.CreateDirectory(AudiencePaths.IdentityFile(_testDir));
+            EraseMarker.Save(_testDir, new EraseMarker { Identity = true });
+
+            Assert.DoesNotThrow(() => Identity.RotateAnonymousId(_testDir));
         }
 
         // -----------------------------------------------------------------

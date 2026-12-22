@@ -7,6 +7,7 @@ namespace Immutable.Audience
         private const string RootDirName = "imtbl_audience";
         private const string IdentityFileName = "identity";
         private const string ConsentFileName = "consent";
+        private const string ErasePendingFileName = "erase_pending";
         private const string QueueDirName = "queue";
         private const string ConsentSyncDirName = "consent_sync";
         private const string InstallReferrerFileName = "install_referrer";
@@ -23,6 +24,9 @@ namespace Immutable.Audience
 
         internal static string ConsentFile(string persistentDataPath) =>
             Path.Combine(AudienceDir(persistentDataPath), ConsentFileName);
+
+        internal static string ErasePendingFile(string persistentDataPath) =>
+            Path.Combine(AudienceDir(persistentDataPath), ErasePendingFileName);
 
         internal static string QueueDir(string persistentDataPath) =>
             Path.Combine(AudienceDir(persistentDataPath), QueueDirName);

@@ -255,6 +255,23 @@ namespace Immutable.Audience
             $"Failed to save the app version: {ex.GetType().Name}: {ex.Message}. " +
             "first_launch or app_updated may repeat on the next launch.";
 
+        // ---- Queue ----
+
+        internal static string QueueListFailed(Exception ex) =>
+            $"Queue purge: failed to list the queued event files. {ex.GetType().Name}: {ex.Message}";
+
+        internal static string QueueDeleteFailed(int count) =>
+            $"Queue purge: {count} queued event file(s) could not be deleted.";
+
+        // Erase marker
+
+        internal static string ErasePendingReadFailed(Exception ex) =>
+            $"Could not read the list of files an erase left behind. {ex.GetType().Name}: {ex.Message}. " +
+            "Every file is treated as left behind and deleted at the next Init.";
+
+        internal static string ErasePendingWriteFailed(Exception ex) =>
+            $"Could not save the list of files an erase left behind. {ex.GetType().Name}: {ex.Message}";
+
         // ---- Identity ----
 
         internal static string IdentityResetFailed(Exception ex) =>

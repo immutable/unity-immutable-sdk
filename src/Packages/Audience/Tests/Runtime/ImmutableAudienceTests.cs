@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
@@ -1409,6 +1411,674 @@ namespace Immutable.Audience.Tests
             ImmutableAudience.EraseAndStop();
 
             Assert.AreEqual(0, QueuedFileCount(), "events on disk after the Shutdown must still be dropped");
+        }
+
+        private static List<AudienceError> CollectErrors(AudienceConfig config)
+        {
+            var errors = new List<AudienceError>();
+            config.OnError = err => { lock (errors) errors.Add(err); };
+            return errors;
+        }
+
+        [Test]
+        public void EraseAndStop_WhenEverythingIsDeleted_RaisesNoError()
+        {
+            var config = MakeConfig(ConsentLevel.Full);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+            ImmutableAudience.Track("queued");
+            ImmutableAudience.FlushQueueToDiskForTesting();
+
+            ImmutableAudience.EraseAndStop();
+
+            Assert.IsEmpty(errors.Where(e => e.Code == AudienceErrorCode.EraseFailed).ToList());
+        }
+
+        [Test]
+        public void EraseAndStop_WhenTheIdentityFileCannotBeDeleted_RaisesEraseFailed()
+        {
+            var config = MakeConfig(ConsentLevel.Full);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+            Assert.IsNotNull(ImmutableAudience.AnonymousId, "precondition: ids exist");
+            // A folder where the file should be: File.Delete refuses it on every platform.
+            File.Delete(AudiencePaths.IdentityFile(_testDir));
+            Directory.CreateDirectory(AudiencePaths.IdentityFile(_testDir));
+
+            ImmutableAudience.EraseAndStop();
+
+            var raised = errors.Where(e => e.Code == AudienceErrorCode.EraseFailed).ToList();
+            Assert.AreEqual(1, raised.Count);
+            StringAssert.Contains("identity file", raised[0].Message);
+            Assert.AreEqual(ConsentLevel.None, ImmutableAudience.CurrentConsent, "the erase still stops tracking");
+        }
+
+        [Test]
+        public void EraseAndStop_WhenAQueuedEventFileCannotBeDeleted_RaisesEraseFailed()
+        {
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+            ImmutableAudience.Track("queued");
+            ImmutableAudience.FlushQueueToDiskForTesting();
+            var stuck = Directory.GetFiles(AudiencePaths.QueueDir(_testDir), "*.json").First();
+            TestDefaults.BlockDelete(stuck);
+            try
+            {
+                ImmutableAudience.EraseAndStop();
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(stuck);
+            }
+
+            var raised = errors.Where(e => e.Code == AudienceErrorCode.EraseFailed).ToList();
+            Assert.AreEqual(1, raised.Count);
+            StringAssert.Contains("queued event files", raised[0].Message);
+        }
+
+        [Test]
+        public void EraseAndStop_WhenACachedAdIdFileCannotBeDeleted_RaisesEraseFailed()
+        {
+            var config = MakeConfig(ConsentLevel.Full);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+            // A folder where the file should be: File.Delete refuses it on every platform.
+            Directory.CreateDirectory(AudiencePaths.GAIDFile(_testDir));
+
+            ImmutableAudience.EraseAndStop();
+
+            var raised = errors.Where(e => e.Code == AudienceErrorCode.EraseFailed).ToList();
+            Assert.AreEqual(1, raised.Count);
+            Assert.AreEqual("EraseAndStop could not delete cached advertising ID files.", raised[0].Message);
+        }
+
+        [Test]
+        public void EraseAndStop_WhenSeveralKindsOfFileSurvive_NamesAllOfThem()
+        {
+            var config = MakeConfig(ConsentLevel.Full);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+            File.Delete(AudiencePaths.IdentityFile(_testDir));
+            Directory.CreateDirectory(AudiencePaths.IdentityFile(_testDir));
+            Directory.CreateDirectory(AudiencePaths.GAIDFile(_testDir));
+
+            ImmutableAudience.EraseAndStop();
+
+            var raised = errors.Where(e => e.Code == AudienceErrorCode.EraseFailed).ToList();
+            Assert.AreEqual(1, raised.Count);
+            StringAssert.Contains("the identity file", raised[0].Message);
+            StringAssert.Contains("cached advertising ID files", raised[0].Message);
+        }
+
+        [Test]
+        public void Init_WithASavedNone_DeletesALeftoverIdentityFile()
+        {
+            var leftoverAnonymousId = Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous);
+            ConsentStore.Save(_testDir, ConsentLevel.None);
+            Assert.IsTrue(File.Exists(AudiencePaths.IdentityFile(_testDir)), "precondition: a file survived an earlier erase");
+
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Full));
+
+            Assert.IsFalse(File.Exists(AudiencePaths.IdentityFile(_testDir)));
+            ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+            Assert.IsNotNull(ImmutableAudience.AnonymousId);
+            Assert.AreNotEqual(leftoverAnonymousId, ImmutableAudience.AnonymousId, "the erased id must not come back");
+        }
+
+        [Test]
+        public void Init_WithASavedNone_AndAnIdentityFileItCannotDelete_RaisesEraseFailed()
+        {
+            Directory.CreateDirectory(AudiencePaths.IdentityFile(_testDir));
+            ConsentStore.Save(_testDir, ConsentLevel.None);
+            var config = MakeConfig(ConsentLevel.Full);
+            var errors = CollectErrors(config);
+
+            ImmutableAudience.Init(config);
+
+            Assert.AreEqual(1, errors.Count(e => e.Code == AudienceErrorCode.EraseFailed));
+            Assert.AreEqual(ConsentLevel.None, ImmutableAudience.CurrentConsent);
+        }
+
+        [Test]
+        public void Init_WithoutASavedNone_DoesNotTouchTheIdentityFile()
+        {
+            Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous);
+
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.None));
+
+            Assert.IsTrue(File.Exists(AudiencePaths.IdentityFile(_testDir)),
+                "config.Consent of None is often a not-yet-asked default, not a withdrawal");
+        }
+
+        // Files an erase could not delete: the erase marker
+
+        // Accepts every batch and keeps the text of what was posted.
+        private class PostedBodiesHandler : HttpMessageHandler
+        {
+            private readonly List<string> _bodies = new List<string>();
+
+            internal string Posted()
+            {
+                lock (_bodies) return string.Join("\n", _bodies);
+            }
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            {
+                if (request.Method == HttpMethod.Post && request.Content != null)
+                {
+                    var bytes = await request.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                    var text = request.Content.Headers.ContentEncoding.Contains("gzip")
+                        ? Gunzip(bytes)
+                        : Encoding.UTF8.GetString(bytes);
+                    lock (_bodies) _bodies.Add(text);
+                }
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{}", Encoding.UTF8, "application/json"),
+                };
+            }
+
+            private static string Gunzip(byte[] bytes)
+            {
+                using (var gzip = new GZipStream(new MemoryStream(bytes), CompressionMode.Decompress))
+                using (var reader = new StreamReader(gzip, Encoding.UTF8))
+                    return reader.ReadToEnd();
+            }
+        }
+
+        private string MarkerPath => AudiencePaths.ErasePendingFile(_testDir);
+
+        private static int EraseFailures(List<AudienceError> errors)
+        {
+            lock (errors) return errors.Count(e => e.Code == AudienceErrorCode.EraseFailed);
+        }
+
+        private string[] QueuedFiles() => Directory.GetFiles(AudiencePaths.QueueDir(_testDir), "*.json");
+
+        // Queues an event, erases while its file cannot be deleted, and leaves the SDK running at None.
+        // The caller unblocks the file.
+        private string EraseWhileAnEventFileIsStuck(AudienceConfig config)
+        {
+            ImmutableAudience.Init(config);
+            ImmutableAudience.Track("stuck_event");
+            ImmutableAudience.FlushQueueToDiskForTesting();
+            var stuck = QueuedFiles().Single(f => File.ReadAllText(f).Contains("stuck_event"));
+            TestDefaults.BlockDelete(stuck);
+            ImmutableAudience.EraseAndStop();
+            return stuck;
+        }
+
+        [Test]
+        public void EraseAndStop_WhenAFileSurvives_ListsItsNameInTheMarker_NotItsPath()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var stuck = "";
+            try
+            {
+                stuck = EraseWhileAnEventFileIsStuck(MakeConfig(ConsentLevel.Anonymous));
+            }
+            finally
+            {
+                if (stuck.Length > 0) TestDefaults.AllowDelete(stuck);
+            }
+
+            var lines = File.ReadAllLines(MarkerPath).Where(l => l.Length > 0).ToList();
+            CollectionAssert.Contains(lines, "queue:" + Path.GetFileName(stuck));
+            Assert.IsFalse(lines.Any(l => l.Contains(_testDir)), "names only, never full paths");
+        }
+
+        [Test]
+        public void EraseAndStop_WhenEverythingIsDeleted_LeavesNoMarker()
+        {
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Full));
+            ImmutableAudience.Track("queued");
+            ImmutableAudience.FlushQueueToDiskForTesting();
+
+            ImmutableAudience.EraseAndStop();
+
+            Assert.IsFalse(File.Exists(MarkerPath));
+        }
+
+        [Test]
+        public void EraseAndStop_AfterASurvivorIsGone_ClearsTheMarker()
+        {
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Full));
+            Directory.CreateDirectory(AudiencePaths.GAIDFile(_testDir));
+            ImmutableAudience.EraseAndStop();
+            Assert.IsTrue(File.Exists(MarkerPath), "precondition: the folder in the way was left behind");
+
+            Directory.Delete(AudiencePaths.GAIDFile(_testDir));
+            ImmutableAudience.EraseAndStop();
+
+            Assert.IsFalse(File.Exists(MarkerPath));
+        }
+
+        [Test]
+        public void SetConsent_None_WritesNoMarker_AndStillSendsEventsQueuedBefore()
+        {
+            var handler = new PostedBodiesHandler();
+            var config = MakeConfig(ConsentLevel.Full);
+            config.HttpHandler = handler;
+            ImmutableAudience.Init(config);
+            ImmutableAudience.Track("queued_before_none");
+            ImmutableAudience.FlushQueueToDiskForTesting();
+
+            ImmutableAudience.SetConsent(ConsentLevel.None);
+            ImmutableAudience.SendBatchForTesting();
+
+            Assert.IsFalse(File.Exists(MarkerPath), "only an erase leaves a marker");
+            StringAssert.Contains("queued_before_none", handler.Posted());
+        }
+
+        [Test]
+        public void EraseAndStop_WithAStuckQueueFile_NeverUploadsIt_ButSendsNewEvents()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var handler = new PostedBodiesHandler();
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            config.HttpHandler = handler;
+            var errors = CollectErrors(config);
+            var stuck = "";
+            try
+            {
+                stuck = EraseWhileAnEventFileIsStuck(config);
+                Assert.AreEqual(1, EraseFailures(errors), "precondition: the erase reported the file");
+                var survivorTexts = QueuedFiles().Select(File.ReadAllText).ToList();
+                CollectionAssert.IsNotEmpty(survivorTexts, "precondition: the file really survived");
+
+                // A player who opts in again after the erase: new files appear beside the stuck one.
+                TestDefaults.AllowNewFiles(stuck);
+                new DiskStore(_testDir).Write("{\"type\":\"track\",\"eventName\":\"after_erase\"}");
+                ImmutableAudience.SendBatchForTesting();
+
+                var posted = handler.Posted();
+                StringAssert.Contains("after_erase", posted, "one stuck file must not block later analytics");
+                foreach (var text in survivorTexts)
+                    Assert.IsFalse(posted.Contains(text), "a file the erase could not delete was uploaded");
+                StringAssert.DoesNotContain("stuck_event", posted);
+                Assert.IsTrue(File.Exists(stuck), "the stuck file stays on disk, unread");
+            }
+            finally
+            {
+                if (stuck.Length > 0) TestDefaults.AllowDelete(stuck);
+            }
+        }
+
+        [Test]
+        public void EraseAndStop_WithAStuckQueueFile_FlushAsyncDoesNotUploadItEither()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var handler = new PostedBodiesHandler();
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            config.HttpHandler = handler;
+            var stuck = "";
+            try
+            {
+                stuck = EraseWhileAnEventFileIsStuck(config);
+
+                ImmutableAudience.FlushAsync().GetAwaiter().GetResult();
+
+                StringAssert.DoesNotContain("stuck_event", handler.Posted());
+            }
+            finally
+            {
+                if (stuck.Length > 0) TestDefaults.AllowDelete(stuck);
+            }
+        }
+
+        [Test]
+        public void EraseAndStop_WithAStuckIdentityFile_RaisedConsentDoesNotBringBackTheErasedIds()
+        {
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+            var erasedAnonymousId = ImmutableAudience.AnonymousId;
+            var erasedDeviceId = ImmutableAudience.DeviceId;
+            Assert.IsNotNull(erasedAnonymousId, "precondition: ids exist");
+            // A folder where the file should be: File.Delete refuses it on every platform.
+            File.Delete(AudiencePaths.IdentityFile(_testDir));
+            Directory.CreateDirectory(AudiencePaths.IdentityFile(_testDir));
+
+            ImmutableAudience.EraseAndStop();
+            Assert.AreEqual(1, EraseFailures(errors), "precondition: the erase reported the file");
+            CollectionAssert.Contains(File.ReadAllLines(MarkerPath), "identity");
+
+            ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+
+            Assert.IsNotNull(ImmutableAudience.AnonymousId);
+            Assert.AreNotEqual(erasedAnonymousId, ImmutableAudience.AnonymousId);
+            Assert.AreNotEqual(erasedDeviceId, ImmutableAudience.DeviceId);
+            Assert.AreEqual(2, EraseFailures(errors), "the retry before consent was raised failed and said so, once");
+            Assert.AreEqual(ConsentLevel.Anonymous, ImmutableAudience.CurrentConsent, "it carries on");
+        }
+
+        // The identity file cannot be deleted: a folder where it should be. Returns the ids it held.
+        private (string anonymousId, string deviceId) StickTheIdentityFile()
+        {
+            var ids = (ImmutableAudience.AnonymousId, ImmutableAudience.DeviceId);
+            Assert.IsNotNull(ids.AnonymousId, "precondition: ids exist");
+            // A folder where the file should be: File.Delete refuses it on every platform.
+            File.Delete(AudiencePaths.IdentityFile(_testDir));
+            Directory.CreateDirectory(AudiencePaths.IdentityFile(_testDir));
+            return ids;
+        }
+
+        // The lock lets go but nothing deleted the file: it is still there, holding the old ids.
+        private void ReleaseTheStuckIdentityFile((string anonymousId, string deviceId) ids)
+        {
+            Directory.Delete(AudiencePaths.IdentityFile(_testDir));
+            File.WriteAllText(AudiencePaths.IdentityFile(_testDir),
+                "{\"anonymousId\":\"" + ids.anonymousId + "\",\"deviceId\":\"" + ids.deviceId + "\"}");
+        }
+
+        [Test]
+        public void SetConsent_None_WithAStuckIdentityFile_RaisesEraseFailedOnce_AndListsTheFile()
+        {
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+            ImmutableAudience.Track("queued_before_none");
+            ImmutableAudience.FlushQueueToDiskForTesting();
+            var queuedBefore = QueuedFiles();
+            StickTheIdentityFile();
+
+            ImmutableAudience.SetConsent(ConsentLevel.None);
+
+            Assert.AreEqual(1, EraseFailures(errors));
+            CollectionAssert.AreEqual(new[] { "identity" }, File.ReadAllLines(MarkerPath).Where(l => l.Length > 0).ToArray());
+            CollectionAssert.IsSubsetOf(queuedBefore, QueuedFiles(), "queued events are left alone");
+            var raised = errors.Single(e => e.Code == AudienceErrorCode.EraseFailed);
+            StringAssert.StartsWith("SetConsent(None) could not delete the identity file", raised.Message);
+        }
+
+        [Test]
+        public void SetConsent_None_WithAStuckIdentityFile_ThenRaisedAfterTheLockLetsGo_DoesNotBringBackTheIds()
+        {
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+            var erased = StickTheIdentityFile();
+            ImmutableAudience.SetConsent(ConsentLevel.None);
+            Assert.AreEqual(1, EraseFailures(errors), "precondition: the opt-out reported the file");
+            ReleaseTheStuckIdentityFile(erased);
+
+            ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+
+            Assert.AreNotEqual(erased.anonymousId, ImmutableAudience.AnonymousId);
+            Assert.AreNotEqual(erased.deviceId, ImmutableAudience.DeviceId);
+            Assert.AreEqual(1, EraseFailures(errors), "the retry deleted it, so nothing more to report");
+            Assert.IsFalse(File.Exists(MarkerPath));
+        }
+
+        [Test]
+        public void SetConsent_None_WithAStuckIdentityFile_ThenRaisedWhileStillStuck_UsesNewIds()
+        {
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+            var erased = StickTheIdentityFile();
+            ImmutableAudience.SetConsent(ConsentLevel.None);
+
+            ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+
+            Assert.IsNotNull(ImmutableAudience.AnonymousId);
+            Assert.AreNotEqual(erased.anonymousId, ImmutableAudience.AnonymousId);
+            Assert.AreEqual(2, EraseFailures(errors), "once at the opt-out and once for the retry that failed");
+            CollectionAssert.Contains(File.ReadAllLines(MarkerPath), "identity");
+        }
+
+        [Test]
+        public void SetConsent_None_WhenEverythingIsDeleted_RaisesNoError_AndWritesNoMarker()
+        {
+            var config = MakeConfig(ConsentLevel.Full);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+            Assert.IsNotNull(ImmutableAudience.AnonymousId, "precondition: ids exist");
+
+            ImmutableAudience.SetConsent(ConsentLevel.None);
+
+            Assert.AreEqual(0, EraseFailures(errors));
+            Assert.IsFalse(File.Exists(MarkerPath));
+            Assert.IsFalse(File.Exists(AudiencePaths.IdentityFile(_testDir)));
+        }
+
+        [Test]
+        public void SetConsent_None_WithAStuckIdentityFile_KeepsTheOtherMarkerEntries()
+        {
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Anonymous));
+            StickTheIdentityFile();
+            var earlier = new EraseMarker();
+            earlier.QueueFiles.Add("1_earlier.json");
+            EraseMarker.Save(_testDir, earlier);
+
+            ImmutableAudience.SetConsent(ConsentLevel.None);
+
+            var lines = File.ReadAllLines(MarkerPath);
+            CollectionAssert.Contains(lines, "identity");
+            CollectionAssert.Contains(lines, "queue:1_earlier.json");
+        }
+
+        [Test]
+        public void EraseAndStop_WithAStuckIdentityFile_RaisesEraseFailedOnce_FromTheEraseNotTheOptOut()
+        {
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+            StickTheIdentityFile();
+
+            ImmutableAudience.EraseAndStop();
+
+            Assert.AreEqual(1, EraseFailures(errors), "no second report from the opt-out inside the erase");
+            StringAssert.StartsWith("EraseAndStop could not delete the identity file",
+                errors.Single(e => e.Code == AudienceErrorCode.EraseFailed).Message);
+            Assert.AreEqual(1, File.ReadAllLines(MarkerPath).Count(l => l == "identity"));
+        }
+
+        [Test]
+        public void Init_AfterAnOptOutLeftTheIdentityFile_DeletesItOnceUnlocked_AndClearsTheMarker()
+        {
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Anonymous));
+            var erased = StickTheIdentityFile();
+            ImmutableAudience.SetConsent(ConsentLevel.None);
+            Assert.IsTrue(File.Exists(MarkerPath), "precondition: the opt-out listed the file");
+            ImmutableAudience.Shutdown();
+            ReleaseTheStuckIdentityFile(erased);
+            var config = MakeConfig(ConsentLevel.Full);
+            var errors = CollectErrors(config);
+
+            ImmutableAudience.Init(config);
+
+            Assert.IsFalse(File.Exists(AudiencePaths.IdentityFile(_testDir)), "deleted once it could be");
+            Assert.IsFalse(File.Exists(MarkerPath));
+            Assert.AreEqual(0, EraseFailures(errors));
+            Assert.AreEqual(ConsentLevel.None, ImmutableAudience.CurrentConsent, "the saved None still applies");
+        }
+
+        [Test]
+        public void SetConsent_FromNone_DeletesWhatAnEarlierEraseLeft_BeforeAnyIdsAreMade()
+        {
+            var config = MakeConfig(ConsentLevel.None);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+            var erasedAnonymousId = Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous);
+            Identity.ClearCache();
+            var queueDir = AudiencePaths.QueueDir(_testDir);
+            var leftEvent = Path.Combine(queueDir, DateTime.UtcNow.Ticks + "_left.json");
+            File.WriteAllText(leftEvent, "{}");
+            var laterEvent = Path.Combine(queueDir, (DateTime.UtcNow.Ticks + 1) + "_later.json");
+            File.WriteAllText(laterEvent, "{}");
+            File.WriteAllText(AudiencePaths.GAIDFile(_testDir), "gaid\n0");
+            var marker = new EraseMarker { Identity = true };
+            marker.QueueFiles.Add(Path.GetFileName(leftEvent));
+            marker.AdIdFiles.Add("gaid");
+            EraseMarker.Save(_testDir, marker);
+
+            ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+
+            Assert.IsFalse(File.Exists(leftEvent));
+            Assert.IsFalse(File.Exists(AudiencePaths.GAIDFile(_testDir)));
+            Assert.IsTrue(File.Exists(laterEvent), "an event that was never part of the erase is kept");
+            Assert.IsFalse(File.Exists(MarkerPath));
+            Assert.AreEqual(0, EraseFailures(errors));
+            Assert.AreNotEqual(erasedAnonymousId, ImmutableAudience.AnonymousId);
+        }
+
+        [Test]
+        public void SetConsent_FromNone_WithASurvivorStillLocked_RaisesEraseFailedOnce_AndCarriesOn()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var config = MakeConfig(ConsentLevel.None);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+            var stuck = Path.Combine(AudiencePaths.QueueDir(_testDir), DateTime.UtcNow.Ticks + "_stuck.json");
+            File.WriteAllText(stuck, "{}");
+            var marker = new EraseMarker();
+            marker.QueueFiles.Add(Path.GetFileName(stuck));
+            EraseMarker.Save(_testDir, marker);
+            TestDefaults.BlockDelete(stuck);
+            try
+            {
+                ImmutableAudience.SetConsent(ConsentLevel.Anonymous);
+
+                Assert.AreEqual(1, EraseFailures(errors));
+                Assert.AreEqual(ConsentLevel.Anonymous, ImmutableAudience.CurrentConsent);
+                Assert.IsNotNull(ImmutableAudience.AnonymousId);
+                CollectionAssert.Contains(File.ReadAllLines(MarkerPath), "queue:" + Path.GetFileName(stuck),
+                    "still listed, so it is tried again later");
+            }
+            finally
+            {
+                TestDefaults.AllowDelete(stuck);
+            }
+        }
+
+        [Test]
+        public void Init_WithAMarkerFromAnEarlierErase_DeletesTheSurvivorsOnceUnlocked()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var stuck = "";
+            try
+            {
+                stuck = EraseWhileAnEventFileIsStuck(MakeConfig(ConsentLevel.Anonymous));
+                ImmutableAudience.Shutdown();
+            }
+            finally
+            {
+                if (stuck.Length > 0) TestDefaults.AllowDelete(stuck);
+            }
+            Assert.IsTrue(File.Exists(stuck), "precondition: the file survived the erase");
+            Assert.IsTrue(File.Exists(MarkerPath), "precondition: it is listed");
+
+            var config = MakeConfig(ConsentLevel.Full);
+            var errors = CollectErrors(config);
+            ImmutableAudience.Init(config);
+
+            Assert.IsFalse(File.Exists(stuck), "deleted once it could be");
+            Assert.IsFalse(File.Exists(MarkerPath), "nothing left, so no marker");
+            Assert.AreEqual(0, EraseFailures(errors));
+            Assert.AreEqual(ConsentLevel.None, ImmutableAudience.CurrentConsent, "the erase's None still applies");
+        }
+
+        [Test]
+        public void Init_WithAMarkerWhoseFileIsStillLocked_RaisesEraseFailedOnce_AndKeepsSendingOtherFiles()
+        {
+            TestDefaults.IgnoreUnlessDeleteCanBeBlocked();
+            var stuck = "";
+            try
+            {
+                stuck = EraseWhileAnEventFileIsStuck(MakeConfig(ConsentLevel.Anonymous));
+                ImmutableAudience.Shutdown();
+
+                var handler = new PostedBodiesHandler();
+                var config = MakeConfig(ConsentLevel.Full);
+                config.HttpHandler = handler;
+                var errors = CollectErrors(config);
+                ImmutableAudience.Init(config);
+
+                Assert.AreEqual(1, EraseFailures(errors), "still locked, so it is reported again");
+                Assert.IsTrue(File.Exists(stuck));
+                CollectionAssert.Contains(File.ReadAllLines(MarkerPath), "queue:" + Path.GetFileName(stuck));
+
+                TestDefaults.AllowNewFiles(stuck);
+                new DiskStore(_testDir).Write("{\"type\":\"track\",\"eventName\":\"later_event\"}");
+                ImmutableAudience.SendBatchForTesting();
+
+                StringAssert.Contains("later_event", handler.Posted());
+                StringAssert.DoesNotContain("stuck_event", handler.Posted());
+            }
+            finally
+            {
+                if (stuck.Length > 0) TestDefaults.AllowDelete(stuck);
+            }
+        }
+
+        [TestCase(ConsentLevel.Anonymous)]
+        [TestCase(ConsentLevel.Full)]
+        public void Init_WithAMarker_RetriesAtAnySavedConsent_AndLeavesTheRestAlone(ConsentLevel saved)
+        {
+            var anonymousId = Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous);
+            Identity.ClearCache();
+            ConsentStore.Save(_testDir, saved);
+            var queued = new DiskStore(_testDir);
+            queued.Write("{\"eventName\":\"left\"}");
+            var left = QueuedFiles().Single();
+            Thread.Sleep(5);
+            queued.Write("{\"eventName\":\"kept\"}");
+            var kept = QueuedFiles().Single(f => f != left);
+            var marker = new EraseMarker();
+            marker.QueueFiles.Add(Path.GetFileName(left));
+            EraseMarker.Save(_testDir, marker);
+
+            ImmutableAudience.Init(MakeConfig(ConsentLevel.Full));
+
+            Assert.IsFalse(File.Exists(left));
+            Assert.IsTrue(File.Exists(kept), "only the listed file goes");
+            Assert.IsFalse(File.Exists(MarkerPath));
+            Assert.AreEqual(anonymousId, ImmutableAudience.AnonymousId, "the marker did not list the identity");
+        }
+
+        [Test]
+        public void Init_WithACorruptMarker_ErasesEverythingAndClearsIt()
+        {
+            var erasedAnonymousId = Identity.GetOrCreate(_testDir, ConsentLevel.Anonymous);
+            Identity.ClearCache();
+            var queued = new DiskStore(_testDir);
+            queued.Write("{\"type\":\"track\",\"eventName\":\"old_event\"}");
+            var oldEvent = QueuedFiles().Single();
+            File.WriteAllText(AudiencePaths.GAIDFile(_testDir), "gaid\n0");
+            File.WriteAllText(MarkerPath, "this is not a marker\n");
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            var errors = CollectErrors(config);
+
+            ImmutableAudience.Init(config);
+
+            Assert.IsFalse(File.Exists(oldEvent), "the queue is erased too: nothing says which files are survivors");
+            Assert.IsFalse(File.Exists(AudiencePaths.GAIDFile(_testDir)));
+            Assert.IsFalse(File.Exists(MarkerPath));
+            Assert.AreEqual(0, EraseFailures(errors));
+            Assert.AreNotEqual(erasedAnonymousId, ImmutableAudience.AnonymousId);
+        }
+
+        [Test]
+        public void Init_WithAMarkerThatCannotBeRead_ErasesEverything_ThenSendsNothingWhileItStays()
+        {
+            var handler = new PostedBodiesHandler();
+            var config = MakeConfig(ConsentLevel.Anonymous);
+            config.HttpHandler = handler;
+            var errors = CollectErrors(config);
+            // A folder where the file should be: it can be neither read nor deleted on any platform.
+            Directory.CreateDirectory(MarkerPath);
+            new DiskStore(_testDir).Write("{\"type\":\"track\",\"eventName\":\"old_event\"}");
+
+            ImmutableAudience.Init(config);
+            ImmutableAudience.Track("new_event");
+            ImmutableAudience.FlushQueueToDiskForTesting();
+            ImmutableAudience.SendBatchForTesting();
+
+            Assert.AreEqual(1, EraseFailures(errors), "the record could not be cleared");
+            Assert.AreEqual("", handler.Posted(), "no file can be told apart from a survivor, so none is sent");
+            StringAssert.DoesNotContain("old_event", string.Join("", QueuedFiles().Select(File.ReadAllText)));
         }
 
         [Test]
