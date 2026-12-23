@@ -28,6 +28,7 @@ namespace Immutable.Audience.Tests
         private int _referrerCalls;
         private int _attStatusCalls;
         private int _idfaCalls;
+        private int _adIdReads;
         private readonly List<bool> _includeAdIdsArgs = new List<bool>();
 
         [SetUp]
@@ -35,7 +36,7 @@ namespace Immutable.Audience.Tests
         {
             _testDir = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
             Directory.CreateDirectory(_testDir);
-            _contextCalls = _skanCalls = _referrerCalls = _attStatusCalls = _idfaCalls = 0;
+            _contextCalls = _skanCalls = _referrerCalls = _attStatusCalls = _idfaCalls = _adIdReads = 0;
             _includeAdIdsArgs.Clear();
         }
 
@@ -48,6 +49,7 @@ namespace Immutable.Audience.Tests
             ImmutableAudience.MobileInstallReferrerProvider = null;
             ImmutableAudience.MobileATTStatusProvider = null;
             ImmutableAudience.MobileIDFAProvider = null;
+            ImmutableAudience.MobileAdIdReadProvider = null;
             Identity.Reset(_testDir);
             if (Directory.Exists(_testDir))
                 Directory.Delete(_testDir, recursive: true);
@@ -124,12 +126,19 @@ namespace Immutable.Audience.Tests
                 _includeAdIdsArgs.Add(includeAdIds);
                 var context = new Dictionary<string, object> { ["att_status"] = "authorized" };
                 if (includeAdIds || !honourFlag)
-                {
                     context["idfa"] = Idfa;
+                if (!honourFlag)
+                {
                     context["gaid"] = Gaid;
                     context["gaid_limit_ad_tracking"] = false;
                 }
                 return context;
+            };
+            // The Android advertising id comes from its own read, made only at Full.
+            ImmutableAudience.MobileAdIdReadProvider = done =>
+            {
+                _adIdReads++;
+                done(new AdIdReading(Gaid, false));
             };
             ImmutableAudience.MobileInstallReferrerProvider = () => { _referrerCalls++; return Referrer; };
             ImmutableAudience.MobileATTStatusProvider = () => { _attStatusCalls++; return 3; };
@@ -137,7 +146,7 @@ namespace Immutable.Audience.Tests
             AttStatusStore.Save(_testDir, 2);
         }
 
-        private int ProviderCalls => _contextCalls + _skanCalls + _referrerCalls + _attStatusCalls + _idfaCalls;
+        private int ProviderCalls => _contextCalls + _skanCalls + _referrerCalls + _attStatusCalls + _idfaCalls + _adIdReads;
 
         private string[] QueueFiles()
         {
@@ -208,6 +217,7 @@ namespace Immutable.Audience.Tests
             ImmutableAudience.Init(MakeConfig(ConsentLevel.Anonymous, attribution: true));
 
             CollectionAssert.AreEqual(new[] { false }, _includeAdIdsArgs, "the context provider is told to read no ad id");
+            Assert.AreEqual(0, _adIdReads, "the Android advertising id read is not started");
             Assert.AreEqual(0, _referrerCalls, "install referrer fetch is not started");
             Assert.AreEqual(1, _skanCalls);
             Assert.AreEqual(1, _attStatusCalls);
@@ -226,6 +236,7 @@ namespace Immutable.Audience.Tests
             ImmutableAudience.Init(MakeConfig(ConsentLevel.Full, attribution: true));
 
             CollectionAssert.AreEqual(new[] { true }, _includeAdIdsArgs);
+            Assert.AreEqual(1, _adIdReads);
             Assert.AreEqual(1, _referrerCalls);
             Assert.AreEqual(1, _idfaCalls, "the status change event reads the IDFA at Full");
         }

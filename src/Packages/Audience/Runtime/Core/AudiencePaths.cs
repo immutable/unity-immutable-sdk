@@ -12,6 +12,7 @@ namespace Immutable.Audience
         private const string ConsentSyncDirName = "consent_sync";
         private const string InstallReferrerFileName = "install_referrer";
         private const string InstallReferrerSentFileName = "install_referrer_sent";
+        // No longer written. Kept so erase and consent drops still delete it from older installs.
         private const string GAIDFileName = "gaid";
         private const string AttStatusFileName = "att_status";
         private const string AppVersionFileName = "app_version";

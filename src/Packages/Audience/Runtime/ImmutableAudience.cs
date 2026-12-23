@@ -75,6 +75,17 @@ namespace Immutable.Audience
         // Returns the context to merge into game_launch properties. Set by the Unity layer.
         internal static volatile Func<bool, IReadOnlyDictionary<string, object>?>? MobileAttributionContextProvider;
 
+        // Called during Init at Full when config.EnableMobileAttribution is true. Starts a fresh
+        // read of the Android advertising id on a background thread and calls the callback once
+        // with the result, or null when the read failed. game_launch is held until then (see
+        // Constants.GameLaunchAdIdWaitMs). Set by the Unity layer on Android; null elsewhere.
+        internal static volatile Action<Action<AdIdReading?>>? MobileAdIdReadProvider;
+
+        // The wait is a field so tests can shorten it.
+        internal static int GameLaunchAdIdWaitMs = Constants.GameLaunchAdIdWaitMs;
+
+        private static HeldGameLaunch? _heldLaunch;
+
         // Backs RequestTrackingAuthorizationAsync. Set by the Unity layer to
         // ATTBridge.RequestAsync; null in pure-C# environments and on
         // non-iOS platforms (the public API resolves to NotDetermined).
@@ -359,6 +370,7 @@ namespace Immutable.Audience
             bool? skanRegistered = null;
             IReadOnlyDictionary<string, object>? attributionContext = null;
             string? installReferrer = null;
+            Action<Action<AdIdReading?>>? adIdReader = null;
             if (config.EnableMobileAttribution && consentAtInit.CanTrack())
             {
                 var includeAdIds = consentAtInit.CanIdentify();
@@ -373,10 +385,12 @@ namespace Immutable.Audience
                 {
                     try { installReferrer = MobileInstallReferrerProvider?.Invoke(); }
                     catch (Exception ex) { Log.Warn(AudienceLogs.MobileInstallReferrerProviderThrew(ex)); }
+
+                    adIdReader = MobileAdIdReadProvider;
                 }
             }
 
-            FireGameLaunch(config, consentAtInit, skanRegistered, attributionContext);
+            FireGameLaunch(config, consentAtInit, skanRegistered, attributionContext, adIdReader);
             FireAppVersionEvents(config, hadPriorState);
             TryIdentifySteamUser();
             TryIdentifyEpicUser();
@@ -402,6 +416,7 @@ namespace Immutable.Audience
         internal static void OnPause()
         {
             if (!_initialized) return;
+            ReleaseHeldLaunch();
             _session?.Pause();
         }
 
@@ -808,6 +823,9 @@ namespace Immutable.Audience
                 newSession = _session;
             }
 
+            // The logged-out player's game_launch is an unsent event too.
+            DropHeldLaunch();
+
             // Phase 2 outside _initLock: Dispose enqueues session_end, PurgeAll wipes it,
             // RotateAnonymousId rotates anon_id (device_id kept), Start emits the new session_start.
             oldSession?.Dispose();
@@ -842,8 +860,11 @@ namespace Immutable.Audience
         /// anonymous id and the device id, but events already queued keep the
         /// level they were captured with and are still sent (use
         /// <see cref="EraseAndStop"/> to drop them too). Dropping below
-        /// <see cref="ConsentLevel.Full"/> also deletes the cached Android
-        /// advertising id and install referrer. A file that cannot be deleted
+        /// <see cref="ConsentLevel.Full"/> also deletes the cached install referrer
+        /// and any advertising id file an older version saved. A
+        /// <c>game_launch</c> still waiting for the Android advertising id is sent
+        /// without it, or dropped at <see cref="ConsentLevel.None"/>. A file that
+        /// cannot be deleted
         /// (identity, advertising id or install referrer) is reported with
         /// <see cref="AudienceErrorCode.EraseFailed"/> and never reused or read.
         /// Raising consent during a run
@@ -937,6 +958,9 @@ namespace Immutable.Audience
             }
 
             // Phase 2 outside _initLock.
+            if (level == ConsentLevel.None) DropHeldLaunch();
+            else if (level < ConsentLevel.Full) ReleaseHeldLaunch();
+
             PersistConsent(config, level);
 
             var notDeleted = erasing ?? new EraseMarker();
@@ -1005,6 +1029,8 @@ namespace Immutable.Audience
                 config = _config;
             }
             if (config == null) return;
+
+            DropHeldLaunch();
 
             var path = config.PersistentDataPath!;
             BeginErase(path);
@@ -1258,6 +1284,7 @@ namespace Immutable.Audience
             var transport = _transport;
             if (queue == null || transport == null) return;
 
+            ReleaseHeldLaunch();
             queue.FlushSync();
 
             // Only one send runs at a time. Without this, two FlushAsync
@@ -1296,6 +1323,9 @@ namespace Immutable.Audience
         /// </summary>
         public static void Shutdown()
         {
+            // Before session_end, so the launch is not lost when the game quits mid-read.
+            ReleaseHeldLaunch();
+
             // Fire session_end before taking _initLock. _initialized is still
             // true here so Track's CanTrack gate lets it through. Idempotent
             // under concurrent Shutdown / SetConsent(None) via the _sessionId
@@ -1419,6 +1449,7 @@ namespace Immutable.Audience
             // Shutdown manages its own serialisation and releases _initLock before
             // its Phase 2 teardown, so calling it here does not strand waiters.
             Shutdown();
+            DropHeldLaunch();
 
             lock (_initLock)
             {
@@ -1482,7 +1513,16 @@ namespace Immutable.Audience
 
             properties.Remove("idfa");
             properties.Remove("gaid");
+            // From the same Android read as gaid, so Full only too.
+            properties.Remove("gaid_limit_ad_tracking");
         }
+
+        // Sends the held game_launch now, without the advertising id.
+        private static void ReleaseHeldLaunch() =>
+            Interlocked.Exchange(ref _heldLaunch, null)?.ReleaseWithoutAdId();
+
+        private static void DropHeldLaunch() =>
+            Interlocked.Exchange(ref _heldLaunch, null)?.Drop();
 
         private static bool IsAdIdKey(string key) => key == "idfa" || key == "gaid";
 
@@ -1815,7 +1855,8 @@ namespace Immutable.Audience
             AudienceConfig config,
             ConsentLevel consentAtInit,
             bool? skanRegistered = null,
-            IReadOnlyDictionary<string, object>? attributionContext = null)
+            IReadOnlyDictionary<string, object>? attributionContext = null,
+            Action<Action<AdIdReading?>>? adIdReader = null)
         {
             if (!consentAtInit.CanTrack()) return;
 
@@ -1856,8 +1897,8 @@ namespace Immutable.Audience
             // keys are authoritative if both sources happen to set the same key.
             // idfa and gaid are cross-app device identifiers, same privacy class as
             // userId, so Full only. The Unity providers read neither below Full;
-            // this is the second gate. State-class keys (att_status,
-            // gaid_limit_ad_tracking) are non-identifying and ship at Anon+Full.
+            // this is the second gate. att_status is non-identifying and ships at
+            // Anon+Full.
             if (attributionContext != null)
             {
                 var canIdentify = consentAtInit.CanIdentify();
@@ -1869,7 +1910,46 @@ namespace Immutable.Audience
                 }
             }
 
+            if (adIdReader != null && consentAtInit.CanIdentify())
+            {
+                HoldGameLaunch(properties, adIdReader);
+                return;
+            }
+
             TrackSdkEvent(BuiltInEvents.GameLaunch, properties.Count > 0 ? properties : null);
+        }
+
+        // The event keeps the time and session it had at launch, whenever it is sent.
+        private static void HoldGameLaunch(Dictionary<string, object> properties, Action<Action<AdIdReading?>> adIdReader)
+        {
+            if (!_initialized) return;
+
+            var timestamp = DateTime.UtcNow;
+            var sessionId = _session?.SessionId;
+            var held = new HeldGameLaunch(
+                properties, sent => SendHeldGameLaunch(sent, sessionId, timestamp), GameLaunchAdIdWaitMs);
+            Interlocked.Exchange(ref _heldLaunch, held)?.ReleaseWithoutAdId();
+            held.Start(adIdReader);
+        }
+
+        private static void SendHeldGameLaunch(Dictionary<string, object> properties, string? sessionId, DateTime timestamp)
+        {
+            if (!_initialized) return;
+
+            var state = _state;
+            if (!state.Level.CanTrack()) return;
+
+            var config = _config;
+            if (config == null) return;
+
+            // The read can finish just after consent drops. Both keys come from that one read.
+            if (state.Level != ConsentLevel.Full)
+            {
+                properties.Remove("gaid");
+                properties.Remove("gaid_limit_ad_tracking");
+            }
+
+            EnqueueTrackedEvent(BuiltInEvents.GameLaunch, properties, sessionId, state, config, timestamp);
         }
 
         // Marks the first launch of an install and the first launch on a new
