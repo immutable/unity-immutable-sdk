@@ -41,6 +41,7 @@ namespace Immutable.Audience.Tests
             ImmutableAudience.MobileInstallReferrerProvider = null;
             ImmutableAudience.MobileATTStatusProvider = null;
             ImmutableAudience.MobileIDFAProvider = null;
+            ImmutableAudience.MobileAdIdReadProvider = null;
             ImmutableAudience.TestModeResolver = _installedResolver;
             Identity.Reset(_testDir);
             if (Directory.Exists(_testDir))
@@ -3686,18 +3687,11 @@ namespace Immutable.Audience.Tests
         }
 
         [Test]
-        public void Init_GameLaunch_IncludesGaidAndLimitFlag_WhenContextProviderReturns()
+        public void Init_GameLaunch_IncludesGaidAndLimitFlag_WhenTheReadReturns()
         {
-            // Android attribution shape: gaid + gaidLimitAdTracking. Ships
-            // from launch #2 onwards (Google's getAdvertisingIdInfo is async
-            // off-main-thread; first launch's cache is empty when game_launch
-            // fires). Test asserts the wire shape, not the async timing.
-            ImmutableAudience.MobileAttributionContextProvider = _ =>
-                new Dictionary<string, object>
-                {
-                    ["gaid"] = "abcdef01-2345-6789-abcd-ef0123456789",
-                    ["gaid_limit_ad_tracking"] = false,
-                };
+            // Android attribution shape: gaid + gaid_limit_ad_tracking, read fresh at this launch.
+            ImmutableAudience.MobileAdIdReadProvider = done =>
+                done(new AdIdReading("abcdef01-2345-6789-abcd-ef0123456789", false));
             var config = MakeConfig(ConsentLevel.Full);
             config.EnableMobileAttribution = true;
             ImmutableAudience.Init(config);
@@ -3713,15 +3707,12 @@ namespace Immutable.Audience.Tests
         [Test]
         public void Init_GameLaunch_OmitsGaid_WhenUserOptedOut()
         {
-            // User opted out: gaid omitted, but gaidLimitAdTracking=true ships
-            // so the pipeline can distinguish "fetched, opted out" from
-            // "not fetched yet" (both absent).
-            ImmutableAudience.MobileAttributionContextProvider = _ =>
-                new Dictionary<string, object>
-                {
-                    ["gaid_limit_ad_tracking"] = true,
-                };
-            var config = MakeConfig();
+            // User opted out: gaid omitted, but gaid_limit_ad_tracking=true ships
+            // so the pipeline can distinguish "read, opted out" from
+            // "not read" (both absent).
+            ImmutableAudience.MobileAdIdReadProvider = done =>
+                done(new AdIdReading("abcdef01-2345-6789-abcd-ef0123456789", true));
+            var config = MakeConfig(ConsentLevel.Full);
             config.EnableMobileAttribution = true;
             ImmutableAudience.Init(config);
             ImmutableAudience.Shutdown();
@@ -3738,9 +3729,10 @@ namespace Immutable.Audience.Tests
         // Consent-tier tightening: idfa, gaid => Full-only
         //
         // idfa and gaid are cross-app device identifiers, same privacy class
-        // as userId. They ship only when consent is Full. State-class keys
-        // (att_status, gaid_limit_ad_tracking) are non-identifying and ship at
-        // Anonymous+Full (CanTrack).
+        // as userId. They ship only when consent is Full. att_status is
+        // non-identifying and ships at Anonymous+Full (CanTrack).
+        // gaid_limit_ad_tracking comes from the same Android read as gaid, so
+        // it is Full only too.
         // -----------------------------------------------------------------
 
         [Test]
@@ -3769,9 +3761,8 @@ namespace Immutable.Audience.Tests
         [Test]
         public void Init_GameLaunch_StripsGaid_WhenConsentAnonymous()
         {
-            // gaid is stripped at Anonymous; gaid_limit_ad_tracking is non-identifying
-            // state and must still ship so the pipeline can distinguish
-            // "fetched, opted out" from "not fetched yet".
+            // Both come from the Android read, which never runs below Full, so a
+            // value reaching an Anonymous game_launch is stripped.
             ImmutableAudience.MobileAttributionContextProvider = _ =>
                 new Dictionary<string, object>
                 {
@@ -3786,8 +3777,8 @@ namespace Immutable.Audience.Tests
             var launchFile = Directory.GetFiles(AudiencePaths.QueueDir(_testDir), "*.json")
                 .Select(File.ReadAllText)
                 .First(c => c.Contains("\"game_launch\""));
-            StringAssert.Contains("\"gaid_limit_ad_tracking\":false", launchFile,
-                "gaid_limit_ad_tracking must ship at Anonymous: it is non-identifying state");
+            Assert.IsFalse(launchFile.Contains("\"gaid_limit_ad_tracking\""),
+                "gaid_limit_ad_tracking must not ship at Anonymous: it comes from the Full-only read");
             Assert.IsFalse(launchFile.Contains("\"gaid\""),
                 "gaid must not ship at Anonymous: it is a cross-app device identifier");
         }

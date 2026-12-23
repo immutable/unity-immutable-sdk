@@ -18,6 +18,9 @@ namespace Immutable.Audience
         internal const int ControlPlaneRequestTimeoutSeconds = 30;
         internal const int DefaultAutocapturePerSession = 50;
 
+        // How long game_launch waits for the Android advertising id read.
+        internal const int GameLaunchAdIdWaitMs = 5_000;
+
         // Game version key in the launch properties the Unity layer supplies.
         internal const string LaunchVersionKey = "version";
 

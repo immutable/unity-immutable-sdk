@@ -6,8 +6,9 @@ using System.IO;
 
 namespace Immutable.Audience
 {
-    // The ids the Unity layer caches for the next launch. They exist only at Full consent:
-    // below it nothing is fetched, and leaving Full deletes them.
+    // The install referrer the Unity layer caches, and the advertising id file older versions
+    // wrote. The advertising id is no longer cached: its file is only ever deleted.
+    // They exist only at Full consent: below it nothing is fetched, and leaving Full deletes them.
     internal static class CachedAdIds
     {
         // The fetch workers finish after Init, so one can complete after a downgrade.

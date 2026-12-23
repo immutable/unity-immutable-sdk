@@ -88,7 +88,7 @@ namespace Immutable.Audience.Unity
             // install where the define was on. The referrer fetch is a no-op
             // without the define, so only a stale cache could be read.
             ImmutableAudience.MobileInstallReferrerProvider = ProvideInstallReferrer;
-            ImmutableAudience.MobileAttributionContextProvider = ProvideAndroidAttributionContext;
+            ImmutableAudience.MobileAdIdReadProvider = GAIDBridge.StartRead;
 #endif
 
             UnityLifecycleBridge.EnsureExists();
@@ -128,22 +128,5 @@ namespace Immutable.Audience.Unity
             InstallReferrerBridge.EnsureFetchStarted(path!);
             return InstallReferrerBridge.GetCachedInstallReferrer(path!);
         }
-
-#if UNITY_ANDROID && !UNITY_EDITOR && AUDIENCE_MOBILE_ATTRIBUTION
-        // At Full, kicks off a background GAID fetch for the next launch (Google
-        // requires getAdvertisingIdInfo run off the main thread) and returns
-        // whatever was cached by the previous launch. First launch returns
-        // an empty dict; launch #2+ ships gaid + gaidLimitAdTracking. Below Full
-        // it starts no fetch and reads no cache. Exceptions propagate to
-        // ImmutableAudience.Init's MobileAttributionContextProviderThrew handler.
-        private static IReadOnlyDictionary<string, object>? ProvideAndroidAttributionContext(bool includeAdIds)
-        {
-            var path = _persistentDataPath;
-            if (!includeAdIds || string.IsNullOrEmpty(path)) return AttributionContext.Capture(includeAdIds: false);
-
-            GAIDBridge.EnsureFetchStarted(path!);
-            return AttributionContext.Capture(includeAdIds: true, path);
-        }
-#endif
     }
 }

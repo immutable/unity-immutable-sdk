@@ -228,7 +228,14 @@ namespace Immutable.Audience
 
         internal static string GAIDFetchThrew(Exception ex) =>
             $"GAID fetch threw {ex.GetType().Name}: {ex.Message}. " +
-            "gaid will not ship on game_launch this session; next launch retries.";
+            "game_launch ships without gaid or gaid_limit_ad_tracking.";
+
+        internal static string AdIdReadFailedToStart(Exception ex) =>
+            $"Starting the advertising id read threw {ex.GetType().Name}: {ex.Message}. " +
+            "game_launch ships without gaid or gaid_limit_ad_tracking.";
+
+        internal static string HeldLaunchSendThrew(Exception ex) =>
+            $"Sending the held game_launch threw {ex.GetType().Name}: {ex.Message}.";
 
         // ---- Autocapture ----
 

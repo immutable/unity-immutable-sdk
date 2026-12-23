@@ -8,16 +8,14 @@ namespace Immutable.Audience.Unity.Mobile
     // EnableMobileAttribution is true.
     //
     // includeAdIds is true only at Full consent. Below it nothing but the ATT
-    // status is read: no IDFA, no cached advertising id.
+    // status is read: no IDFA.
     //
     // iOS: ATT status is always read; IDFA is only included when status is
     // authorized (Apple returns the all-zeros UUID otherwise, which the native
     // bridge filters to null).
     //
-    // Android: gaid + gaidLimitAdTracking are read from the GAIDBridge disk
-    // cache populated by the previous launch's background fetch (Google's
-    // AdvertisingIdClient is sync + must run off main thread, so first launch
-    // ships nothing; gaidLimitAdTracking shows up on launch #2 onwards).
+    // Android: nothing here. The advertising id is read fresh on every launch by
+    // GAIDBridge, and game_launch is held for it (see ImmutableAudience.MobileAdIdReadProvider).
     internal static class AttributionContext
     {
         // Maps Apple's ATTrackingManagerAuthorizationStatus to the wire
@@ -35,10 +33,8 @@ namespace Immutable.Audience.Unity.Mobile
             }
         }
 
-        // persistentDataPath is required for Android (GAID disk cache); iOS
-        // ignores it. Returns a possibly-empty dict (never null) so callers
-        // can merge unconditionally.
-        internal static IReadOnlyDictionary<string, object> Capture(bool includeAdIds, string? persistentDataPath = null)
+        // Returns a possibly-empty dict (never null) so callers can merge unconditionally.
+        internal static IReadOnlyDictionary<string, object> Capture(bool includeAdIds)
         {
             var props = new Dictionary<string, object>();
 
@@ -63,31 +59,7 @@ namespace Immutable.Audience.Unity.Mobile
             }
 #endif
 
-#if UNITY_ANDROID && !UNITY_EDITOR && AUDIENCE_MOBILE_ATTRIBUTION
-            // Gated on AUDIENCE_MOBILE_ATTRIBUTION so a build that disables
-            // GAID at compile time can't read a stale cache file written by
-            // a previous install where the define was on.
-            if (includeAdIds && !string.IsNullOrEmpty(persistentDataPath))
-            {
-                var info = GAIDBridge.GetCached(persistentDataPath!);
-                if (info.HasValue)
-                    EmitGaidProps(info.Value, props);
-            }
-#endif
-
             return props;
-        }
-
-        // Defensive emission gate: even if a stale cache from a pre-fix build
-        // retained a non-empty GAID under opt-out, this method never ships
-        // the raw identifier when LimitAdTracking is true. gaidLimitAdTracking
-        // always ships so the pipeline can distinguish "fetched, opted out"
-        // from "not fetched yet".
-        internal static void EmitGaidProps(GAIDInfo info, IDictionary<string, object> props)
-        {
-            if (!info.LimitAdTracking && !string.IsNullOrEmpty(info.Gaid))
-                props["gaid"] = info.Gaid;
-            props["gaid_limit_ad_tracking"] = info.LimitAdTracking;
         }
     }
 }
